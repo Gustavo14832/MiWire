@@ -23,6 +23,17 @@ class HostFrameTimeline {
     private static final int CAPACITY = 1024;
     private static final long MIBOX_MAX_JITTER_MARGIN_NS = 10_000_000L;
     private static final long MIBOX_MAX_PHASE_CORRECTION_NS = 4_000_000L;
+    private static final long DISPLAY_SUBMISSION_MARGIN_NS = 1_000_000L;
+
+    static final class DisplayTiming {
+        final long presentNs;
+        final long deadlineNs;
+
+        DisplayTiming(long presentNs, long deadlineNs) {
+            this.presentNs = presentNs;
+            this.deadlineNs = deadlineNs;
+        }
+    }
 
     // Ring buffer of recent samples
     private final long[] arrivalNs = new long[CAPACITY];
@@ -96,10 +107,10 @@ class HostFrameTimeline {
     }
 
     long onFrameDecoded(long hostPtsNs, long nowNs, long cadencePeriodNs) {
-        return onFrameDecoded(hostPtsNs, nowNs, cadencePeriodNs, 0L);
+        return onFrameDecoded(hostPtsNs, nowNs, cadencePeriodNs, null);
     }
 
-    long onFrameDecoded(long hostPtsNs, long nowNs, long cadencePeriodNs, long expectedPresentNs) {
+    long onFrameDecoded(long hostPtsNs, long nowNs, long cadencePeriodNs, DisplayTiming displayTiming) {
         long ptsIntervalNs = hostPtsNs - lastPtsNs;
         if (count > 0 && (hostPtsNs < lastPtsNs - MAX_PTS_BACKSTEP_NS || hostPtsNs > lastPtsNs + MAX_PTS_GAP_NS)) {
             // The stream restarted
@@ -170,6 +181,7 @@ class HostFrameTimeline {
         }
 
         long renderTimestampNs = hostPtsNs + offsetNs + presentLatencyNs;
+        long expectedPresentNs = displayTiming == null ? 0L : displayTiming.presentNs;
         if (miBoxRecovery && cadencePeriodNs > 0 && expectedPresentNs > 0 &&
                 expectedPresentNs - nowNs <= 4 * cadencePeriodNs &&
                 nowNs - expectedPresentNs <= 2 * cadencePeriodNs) {
@@ -182,9 +194,20 @@ class HostFrameTimeline {
                         expectedPresentNs, cadencePeriodNs);
                 long candidateNs = nextSlotNs - cadencePeriodNs / 8;
                 long latestNs = hostPtsNs + scratch[0] + MIBOX_MAX_JITTER_MARGIN_NS + presentLatencyNs;
-                if (nextSlotNs != slotNs &&
-                        Math.abs(candidateNs - renderTimestampNs) <= cadencePeriodNs / 2 &&
-                        candidateNs - nowNs >= cadencePeriodNs / 2 && candidateNs <= latestNs) {
+                boolean canRecoverSlot = Math.abs(candidateNs - renderTimestampNs) <= cadencePeriodNs / 2 &&
+                        candidateNs - nowNs >= cadencePeriodNs / 2;
+                long deadlineLeadNs = expectedPresentNs - displayTiming.deadlineNs;
+                if (!canRecoverSlot && nextSlotNs == slotNs - cadencePeriodNs && displayTiming.deadlineNs > 0 &&
+                        deadlineLeadNs > 0 && deadlineLeadNs <= cadencePeriodNs) {
+                    // The timeline gives the app deadline for its preferred slot. Translate
+                    // that deadline to the target slot and leave time to hand off the buffer.
+                    long displayDeadlineNs = nextSlotNs - deadlineLeadNs - DISPLAY_SUBMISSION_MARGIN_NS;
+                    // Only move earlier when the current frame fits and the observed transit
+                    // budget still leaves room for the following frames to keep that phase.
+                    long expectedReadyWithReserveNs = hostPtsNs + offsetNs + cadencePeriodNs / 4;
+                    canRecoverSlot = Math.max(nowNs, expectedReadyWithReserveNs) <= displayDeadlineNs;
+                }
+                if (nextSlotNs != slotNs && canRecoverSlot && candidateNs <= latestNs) {
                     // Give this frame its own refresh, leaving room for phase measurement
                     // error. Keep the existing queue budget and avoid scheduling late output.
                     renderTimestampNs = candidateNs;

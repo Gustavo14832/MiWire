@@ -114,7 +114,7 @@ public class HostFrameTimelineTest {
             long pts = 10_000 * MS + i * period + (i % 2 == 0 ? 3 * MS : -3 * MS);
             long decoded = pts + 10 * MS;
             long expectedPresent = displaySlot(decoded, phase, period) * period + phase + period;
-            long target = timeline.onFrameDecoded(pts, decoded, period, expectedPresent);
+            long target = timeline.onFrameDecoded(pts, decoded, period, new HostFrameTimeline.DisplayTiming(expectedPresent, 0L));
             long slot = displaySlot(target, phase, period);
             assertTrue(target <= pts + 20 * MS + period);
             assertTrue(target >= decoded + period / 2);
@@ -136,7 +136,7 @@ public class HostFrameTimelineTest {
             long pts = 10_000 * MS + i * period + (i % 2 == 0 ? MS : -MS);
             long decoded = pts + 10 * MS;
             assertEquals(fallback.onFrameDecoded(pts, decoded, period),
-                    timeline.onFrameDecoded(pts, decoded, period, decoded - 3 * period));
+                    timeline.onFrameDecoded(pts, decoded, period, new HostFrameTimeline.DisplayTiming(decoded - 3 * period, 0L)));
         }
     }
 
@@ -150,7 +150,7 @@ public class HostFrameTimelineTest {
         for (int i = 0; i < 120; i++) {
             long decoded = pts + 10 * MS;
             long expectedPresent = displaySlot(decoded, phase, period) * period + phase + period;
-            timeline.onFrameDecoded(pts, decoded, period, expectedPresent);
+            timeline.onFrameDecoded(pts, decoded, period, new HostFrameTimeline.DisplayTiming(expectedPresent, 0L));
             pts += period;
         }
 
@@ -158,7 +158,7 @@ public class HostFrameTimelineTest {
         long decoded = pts + 10 * MS;
         long expectedPresent = displaySlot(decoded, phase, period) * period + phase + period;
         assertEquals(pts + 10 * MS + period,
-                timeline.onFrameDecoded(pts, decoded, period, expectedPresent));
+                timeline.onFrameDecoded(pts, decoded, period, new HostFrameTimeline.DisplayTiming(expectedPresent, 0L)));
     }
 
     @Test
@@ -171,13 +171,57 @@ public class HostFrameTimelineTest {
         for (int i = 0; i < 120; i++) {
             long decoded = pts + 10 * MS;
             long expectedPresent = displaySlot(decoded, phase, period) * period + phase + period;
-            timeline.onFrameDecoded(pts, decoded, period, expectedPresent);
+            timeline.onFrameDecoded(pts, decoded, period, new HostFrameTimeline.DisplayTiming(expectedPresent, 0L));
             pts += period;
         }
 
         long decoded = pts + 42 * MS;
         long expectedPresent = displaySlot(decoded, phase, period) * period + phase + period;
-        assertTrue(timeline.onFrameDecoded(pts, decoded, period, expectedPresent) <= decoded);
+        assertTrue(timeline.onFrameDecoded(pts, decoded, period, new HostFrameTimeline.DisplayTiming(expectedPresent, 0L)) <= decoded);
+    }
+
+    @Test
+    public void displayDeadlineRecoversSlotsAfterAnIsolatedDecodeSpike() {
+        assertTrue(countMissedDisplaySlots(12_600_000L, 0L, 12 * MS, 4 * MS, 0L) > 0);
+        assertEquals(0, countMissedDisplaySlots(12_600_000L, 0L, 12 * MS, 4 * MS, 4 * MS));
+    }
+
+    @Test
+    public void displayDeadlineCanAdvanceAFrameByOneRefreshWhenHostTimestampsVary() {
+        assertTrue(countMissedDisplaySlots(6_600_000L, 4 * MS, 0L, 4 * MS, 0L) > 0);
+        assertEquals(0, countMissedDisplaySlots(6_600_000L, 4 * MS, 0L, 4 * MS, 4 * MS));
+    }
+
+    @Test
+    public void displayDeadlineDoesNotAdvanceFramesThatCannotMeetIt() {
+        long phaseNs = 6_100_000L;
+        long leadNs = 11 * MS;
+        int before = countMissedDisplaySlots(phaseNs, 4 * MS, 0L, leadNs, 0L);
+        assertTrue(before > 0);
+        assertEquals(before, countMissedDisplaySlots(phaseNs, 4 * MS, 0L, leadNs, leadNs));
+    }
+
+    private static int countMissedDisplaySlots(long phaseNs, long ptsVariationNs, long spikeNs,
+                                               long deadlineLeadNs, long reportedLeadNs) {
+        long period = 16_666_666L;
+        HostFrameTimeline timeline = new HostFrameTimeline(60,
+                PreferenceConfiguration.JITTER_BUFFER_LOW_LATENCY, true);
+        int missed = 0;
+        long previousSlot = 0L;
+        for (int i = 0; i < 400; i++) {
+            long pts = 10_000 * MS + i * period + (i % 2 == 0 ? ptsVariationNs : -ptsVariationNs);
+            long decoded = pts + 10 * MS + (i % 31 == 28 ? spikeNs : 0L);
+            long expectedPresent = (displaySlot(decoded, phaseNs, period) + 1) * period + phaseNs;
+            HostFrameTimeline.DisplayTiming timing = new HostFrameTimeline.DisplayTiming(expectedPresent,
+                    reportedLeadNs > 0 ? expectedPresent - reportedLeadNs : 0L);
+            long target = timeline.onFrameDecoded(pts, decoded, period, timing);
+            long slot = displaySlot(Math.max(target, decoded + deadlineLeadNs), phaseNs, period);
+            if (i >= 65 && slot > previousSlot + 1) {
+                missed += (int) (slot - previousSlot - 1);
+            }
+            previousSlot = slot;
+        }
+        return missed;
     }
 
     private static long displaySlot(long timestampNs, long phaseNs, long periodNs) {

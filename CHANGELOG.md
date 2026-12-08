@@ -12,6 +12,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+- Direct Mi Box 60 Hz pacing uses the Android frame deadline to recover more
+  display intervals when a decoded frame arrives close to its refresh.
 - On Android 13 and later, direct Mi Box 60 Hz pacing uses the display's VSYNC
   phase to avoid assigning consecutive ready frames to the same refresh when
   the next slot fits the existing latency budget.

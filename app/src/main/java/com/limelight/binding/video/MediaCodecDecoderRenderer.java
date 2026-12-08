@@ -262,7 +262,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     // Direct renderer in the host frame timing pacing mode
     private HostFrameTimeline hostFrameTimeline;
     private long directCadencePeriodNs;
-    private volatile long directExpectedPresentNs;
+    private volatile HostFrameTimeline.DisplayTiming directDisplayTiming;
 
     private MediaCodecInfo findAvcDecoder() {
         MediaCodecInfo decoder = MediaCodecHelper.findProbableSafeDecoder("video/avc", MediaCodecInfo.CodecProfileLevel.AVCProfileHigh);
@@ -1457,9 +1457,12 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         choreographer.postVsyncCallback(new Choreographer.VsyncCallback() {
             @Override
             public void onVsync(Choreographer.FrameData frameData) {
-                // Publish the clock phase only. The decoder thread still submits each buffer.
+                // Publish a coherent copy of this callback's timing. The decoder thread
+                // still submits each buffer.
                 if (!stopping) {
-                    directExpectedPresentNs = frameData.getPreferredFrameTimeline().getExpectedPresentationTimeNanos();
+                    Choreographer.FrameTimeline timeline = frameData.getPreferredFrameTimeline();
+                    directDisplayTiming = new HostFrameTimeline.DisplayTiming(
+                            timeline.getExpectedPresentationTimeNanos(), timeline.getDeadlineNanos());
                     choreographer.postVsyncCallback(this);
                 }
             }
@@ -1487,7 +1490,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                 prefs.framePacing == PreferenceConfiguration.FRAME_PACING_MIBOX_60HZ &&
                 refreshRate == 60 && Math.abs(displayRefreshRateHz - refreshRate) < 1f
                 ? (long) (1_000_000_000d / displayRefreshRateHz) : 0L;
-        directExpectedPresentNs = 0L;
+        directDisplayTiming = null;
         final AdpfHelper adpf = new AdpfHelper(context, AdpfHelper.DEFAULT_CPU_TARGET_NS);
         adpfHelper = adpf;
 
@@ -1547,7 +1550,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                                 // newer frame has replaced by the time it's due.
                                 long renderTimeNs = hostFrameTimeline.onFrameDecoded(
                                         presentationTimeUs * 1000, System.nanoTime(),
-                                        directCadencePeriodNs, directExpectedPresentNs);
+                                        directCadencePeriodNs, directDisplayTiming);
                                 videoDecoder.releaseOutputBuffer(lastIndex, renderTimeNs);
                                 pacingStats.recordPresent(System.nanoTime(), presentationTimeUs, prefs.fps);
                                 activeWindowVideoStats.totalFramesRendered++;
