@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <resources xmlns:tools="http://schemas.android.com/tools">
     <!-- Shortcut strings -->
     <string name="scut_deleted_pc">PC deleted</string>
@@ -1052,4 +1052,8 @@
     <string name="mw_bitrate_prompt">Enter a bitrate in Mbps (0 for default, maximum %1$d).</string>
     <string name="mw_bitrate_limit">Maximum bitrate is %1$d Mbps</string>
     <string name="mw_invalid_number">Invalid number</string>
+    <string name="title_mibox_mouse_sensitivity">Mi Box mouse sensitivity</string>
+    <string name="summary_mibox_mouse_sensitivity">Adjusts the captured relative mouse in Mi Box pacing mode. The maximum setting preserves the original distance.</string>
+    <string name="perf_overlay_release_intervals">Frame release: %1$s</string>
+    <string name="perf_overlay_surface_intervals">Surface: p50/95/99 %1$.1f/%2$.1f/%3$.1f ms (n=%4$d)</string>
 </resources>

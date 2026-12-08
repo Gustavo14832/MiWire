@@ -326,6 +326,7 @@ public class PreferenceConfiguration {
     public String customVulkanDriverPath;
     public String customVulkanDriverSha256;
     public boolean customVulkanDriverToast;
+    public int miBoxMouseSensitivity = 75;
     public boolean absoluteMouseMode;
     public boolean enableAudioFx;
     public boolean preferFloatPcmAudio;
@@ -1232,6 +1233,7 @@ public class PreferenceConfiguration {
         config.flipFaceButtons = prefs.getBoolean(FLIP_FACE_BUTTONS_PREF_STRING, DEFAULT_FLIP_FACE_BUTTONS);
         config.touchscreenTrackpad = prefs.getBoolean(TOUCHSCREEN_TRACKPAD_PREF_STRING, DEFAULT_TOUCHSCREEN_TRACKPAD);
         config.enableLatencyToast = prefs.getBoolean(LATENCY_TOAST_PREF_STRING, DEFAULT_LATENCY_TOAST);
+        config.miBoxMouseSensitivity = Math.max(25, Math.min(100, prefs.getInt("seekbar_mibox_mouse_sensitivity", 75)));
         config.absoluteMouseMode = prefs.getBoolean(ABSOLUTE_MOUSE_MODE_PREF_STRING, DEFAULT_ABSOLUTE_MOUSE_MODE);
         config.enableAudioFx = prefs.getBoolean(ENABLE_AUDIO_FX_PREF_STRING, DEFAULT_ENABLE_AUDIO_FX);
         config.preferFloatPcmAudio = prefs.getBoolean(FLOAT_PCM_AUDIO_PREF_STRING, DEFAULT_FLOAT_PCM_AUDIO);

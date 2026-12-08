@@ -2694,9 +2694,12 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 // dealing with a stylus without hover support, our position might be
                 // significantly different than before.
                 if (inputCaptureProvider.eventHasRelativeMouseAxes(event)) {
+                    float scale = eventSource == InputDevice.SOURCE_MOUSE_RELATIVE && !prefConfig.absoluteMouseMode &&
+                            prefConfig.framePacing == PreferenceConfiguration.FRAME_PACING_MIBOX_60HZ
+                            ? prefConfig.miBoxMouseSensitivity / 100f : 1f;
                     // Preserve sub-pixel relative mouse deltas across events
-                    short deltaX = mouseDeltaAccumulator.consumeX(inputCaptureProvider.getRelativeAxisX(event));
-                    short deltaY = mouseDeltaAccumulator.consumeY(inputCaptureProvider.getRelativeAxisY(event));
+                    short deltaX = mouseDeltaAccumulator.consumeX(inputCaptureProvider.getRelativeAxisX(event) * scale);
+                    short deltaY = mouseDeltaAccumulator.consumeY(inputCaptureProvider.getRelativeAxisY(event) * scale);
 
                     if (deltaX != 0 || deltaY != 0) {
                         if (prefConfig.absoluteMouseMode) {

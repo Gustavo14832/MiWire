@@ -75,6 +75,15 @@ public class MiBoxOptimizationTest {
     }
 
     @Test
+    public void mouseSensitivityIsClampedAndDefaultsToLocalTestValue() {
+        assertEquals(75, PreferenceConfiguration.readPreferences(context).miBoxMouseSensitivity);
+        prefs.edit().putInt("seekbar_mibox_mouse_sensitivity", 2).commit();
+        assertEquals(25, PreferenceConfiguration.readPreferences(context).miBoxMouseSensitivity);
+        prefs.edit().putInt("seekbar_mibox_mouse_sensitivity", 140).commit();
+        assertEquals(100, PreferenceConfiguration.readPreferences(context).miBoxMouseSensitivity);
+    }
+
+    @Test
     public void tvDefaultsAreSeededOnceAndRespectUserChanges() {
         // Non-TV phones must remain untouched
         PreferenceConfiguration.seedTvGamingDefaultsIfNeeded(prefs, false);

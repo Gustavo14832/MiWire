@@ -12,6 +12,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+- Mi Box direct rendering recovers excess scheduling delay by elapsed time. The detailed
+  overlay labels frame releases and reports available surface timing samples separately.
+- Captured relative mouse sensitivity in Mi Box mode defaults to 75% and can be set to
+  25–100%. Mi Box Vulkan presentation returns to one refresh after repeated queue overflow.
+
 ### Changed
 
 - A página do projeto ganhou uma galeria da interface em português, fotos dos fabricantes, especificações do perfil 1080p60 e um guia para escolher entre os APKs Box, universal e de restauração.

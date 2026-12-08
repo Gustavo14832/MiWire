@@ -29,6 +29,8 @@ class HostFrameTimeline {
     private int head;
     private int count;
 
+    private final boolean miBoxRecovery;
+    private long previousArrivalNs;
     private long offsetNs;
     private long lastPtsNs;
 
@@ -52,7 +54,8 @@ class HostFrameTimeline {
      *                         buffer's timestamp, which is about a frame after we release it,
      *                         so targets are pushed out by one refresh period.
      */
-    HostFrameTimeline(float displayRefreshHz, int jitterBuffer) {
+    HostFrameTimeline(float displayRefreshHz, int jitterBuffer, boolean miBoxRecovery) {
+        this.miBoxRecovery = miBoxRecovery;
         presentLatencyNs = displayRefreshHz > 1 ? (long) (1e9 / displayRefreshHz) : 16_666_667L;
 
         switch (jitterBuffer) {
@@ -123,7 +126,7 @@ class HostFrameTimeline {
             if (warmingUp) {
                 effectiveCoverage = Math.min(effectiveCoverage, WARMUP_COVERAGE);
             }
-            index = (int) Math.ceil(effectiveCoverage * (count - 1));
+            index = Math.min(count - 3, (int) Math.ceil(effectiveCoverage * (count - 1)));
         }
         long target = scratch[index];
 
@@ -135,9 +138,15 @@ class HostFrameTimeline {
             // End of the warm-up: straight to what the stream has shown since
             offsetNs = target;
         }
+        else if (miBoxRecovery && offsetNs > target) {
+            // Retain 31/32 of the excess per 60 Hz interval, also on sparse desktops.
+            double intervals = Math.max(0L, nowNs - previousArrivalNs) * 60e-9;
+            offsetNs = target + Math.round((offsetNs - target) * Math.pow(31.0 / 32.0, intervals));
+        }
         else {
             offsetNs -= (offsetNs - target) / decayDivisor;
         }
+        previousArrivalNs = nowNs;
         if (!warmingUp) {
             warmedUp = true;
         }

@@ -32,6 +32,8 @@ public:
     static constexpr int kMinDelay = 1;
     static constexpr int kMaxDelay = 4;
 
+    void observeBoxQueue(int64_t nowNs, uint64_t overflows);
+
     int delayVsyncs() const { return delay_; }
 
     // Holds the delay (in vsyncs) or the guard (in ns) at a value rather than learning it, for
@@ -151,6 +153,9 @@ private:
     // frames could have made it with a guard that costs less than the vsync saved
     void considerLowering(int64_t vsyncNs, int64_t periodNs);
 
+    int64_t singleVsyncGuardFloorNs_ = kMinGuardNs;
+    int64_t boxWindowNs_ = 0;
+    uint64_t boxStartOverflows_ = 0;
     int delay_ = 2;
     bool delayFixed_ = false;
     bool guardFixed_ = false;

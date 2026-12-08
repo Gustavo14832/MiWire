@@ -291,6 +291,21 @@ int main() {
               "60 Hz MiBox fixed 1-vsync", "fix(1, 1.5 ms) must remain at 1 vsync without presentMargin");
     }
 
+    {
+        PresentScheduler scheduler;
+        scheduler.observeBoxQueue(100, 10);
+        scheduler.observeBoxQueue(900'000'100, 13);
+        check(scheduler.delayVsyncs() == 2, "Mi Box overflow", "three drops must not trigger");
+        scheduler.observeBoxQueue(1'000'000'100, 14);
+        check(scheduler.delayVsyncs() == 1, "Mi Box overflow", "four drops at the boundary trigger");
+        PresentScheduler expired;
+        expired.observeBoxQueue(100, 10);
+        expired.observeBoxQueue(1'000'000'101, 14);
+        check(expired.delayVsyncs() == 2, "Mi Box overflow", "expired window must start over");
+        expired.fix(4, -1);
+        expired.observeBoxQueue(1'000'000'102, 25);
+        check(expired.delayVsyncs() == 4, "Mi Box overflow", "keep manual override");
+    }
     printf(failures ? "\n%d check(s) failed\n" : "\nAll checks passed\n", failures);
     return failures ? 1 : 0;
 }

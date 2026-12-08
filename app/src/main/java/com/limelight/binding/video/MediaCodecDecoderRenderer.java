@@ -242,6 +242,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     private final AtomicLong pendingInputWorkNs = new AtomicLong();
     private final AtomicLong pendingReleaseWorkNs = new AtomicLong();
     private long inputBufferWaitNs;
+    private volatile PacingStats surfacePacingStats;
     private final PacingStats pacingStats = new PacingStats();
 
     // Vulkan renderer, when selected and it started on this device
@@ -439,7 +440,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         if (PreferenceConfiguration.isHostTimedPacing(prefs.framePacing)) {
             int jb = prefs.framePacing == PreferenceConfiguration.FRAME_PACING_MIBOX_60HZ
                     ? PreferenceConfiguration.JITTER_BUFFER_LOW_LATENCY : prefs.jitterBuffer;
-            hostFrameTimeline = new HostFrameTimeline(getDisplayRefreshRate(), jb);
+            hostFrameTimeline = new HostFrameTimeline(getDisplayRefreshRate(), jb,
+                    prefs.framePacing == PreferenceConfiguration.FRAME_PACING_MIBOX_60HZ);
         }
 
         this.activeWindowVideoStats = new VideoStats();
@@ -849,6 +851,20 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         // Start the decoder
         videoDecoder.start();
         MediaCodecHelper.applyLowLatencyAfterStart(videoDecoder);
+        surfacePacingStats = null;
+        if (vulkanRenderer == null && hostFrameTimeline != null && prefs.enablePerfOverlay &&
+                !prefs.enablePerfOverlayLite && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+                !USE_FRAME_RENDER_TIME) {
+            // A fresh window per codec configuration keeps late callbacks from a retired
+            // decoder out of the new session. Use the driver's timestamp, not callback time.
+            PacingStats surface = new PacingStats();
+            videoDecoder.setOnFrameRenderedListener((codec, ptsUs, renderedNs) -> {
+                if (ptsUs != Long.MAX_VALUE) {
+                    surface.recordPresent(renderedNs);
+                }
+            }, null);
+            surfacePacingStats = surface;
+        }
 
     }
 
@@ -2080,9 +2096,9 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                                 (float)lastTwo.maxHostProcessingLatency / 10,
                                 (float)lastTwo.totalHostProcessingLatency / 10 / lastTwo.framesWithHostProcessingLatency)).append('\n');
                     }
-                    if (vulkanRenderer != null && !pyrowave && lastTwo.decoderSamples == 0) {
+                    if (!pyrowave && lastTwo.decoderSamples == 0) {
                         sb.append(context.getString(R.string.perf_overlay_codec_wait));
-                    } else if (vulkanRenderer != null && !pyrowave) {
+                    } else if (!pyrowave) {
                         sb.append(context.getString(R.string.perf_overlay_codec_samples, decodeTimeMs,
                                 lastTwo.decoderPeakNs / 1_000_000.0, lastTwo.decoderSamples));
                     } else {
@@ -2107,9 +2123,18 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                     else {
                         PacingStats.Snapshot pacingSnap = pacingStats.snapshot();
                         if (pacingSnap.sampleCount >= 16) {
-                            sb.append('\n').append(context.getString(R.string.perf_overlay_pacing,
+                            sb.append('\n').append(context.getString(hostFrameTimeline != null && vulkan == null
+                                    ? R.string.perf_overlay_release_intervals : R.string.perf_overlay_pacing,
                                     String.format(Locale.US, "p50/95/99 %.1f/%.1f/%.1f ms",
                                             pacingSnap.p50Ms, pacingSnap.p95Ms, pacingSnap.p99Ms)));
+                        }
+                    }
+                    PacingStats surface = surfacePacingStats;
+                    if (surface != null) {
+                        PacingStats.Snapshot shown = surface.snapshot();
+                        if (shown.sampleCount >= 16) {
+                            sb.append('\n').append(context.getString(R.string.perf_overlay_surface_intervals,
+                                    shown.p50Ms, shown.p95Ms, shown.p99Ms, shown.sampleCount));
                         }
                     }
                     if (perfListener != null) {
