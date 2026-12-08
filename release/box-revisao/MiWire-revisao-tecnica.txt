@@ -1,0 +1,31 @@
+REVISÃO DO MIWIRE NA MI BOX S DE 3ª GERAÇÃO
+7 de dezembro de 2026
+
+Escopo
+Fluxos Android de mouse relativo, temporização e diagnóstico do caminho OpenGL ES (MediaCodec para SurfaceView), e fila de apresentação Vulkan. Base pública 2af3807e, comparada com o APK local de teste cujo SHA-256 começa por b52444dc. Revisão local b1c12389. A inspeção concentrou-se nos sintomas relatados. Não foi uma auditoria de todos os módulos ou de segurança.
+
+Constatações e correções
+1. O perfil Mi Box devolvia 1/32 da margem excedente por quadro. Uma entrada esparsa prolongava o atraso em tempo de relógio. Agora a redução no perfil usa o tempo decorrido, calibrado para conservar o comportamento a 60 FPS. A margem ainda pode subir quando há uma rajada.
+2. Com poucas amostras, o arredondamento do índice no HostFrameTimeline podia incluir a segunda amostra mais lenta, contrariando a regra descrita pelo próprio código. O índice agora exclui as duas mais lentas a partir de oito observações. Abaixo disso a regra existente é conservada.
+3. A tradução portuguesa já denomina o caminho direto “OpenGL ES”. O painel contava entregas à superfície e media seus intervalos. Na revisão, o painel detalhado identifica essa série e acrescenta p50, p95 e p99 dos horários de renderização que o MediaCodec informa quando há pelo menos 16 intervalos. O horário usado vem do callback do driver, que pode entregar relatos em lote ou omitir amostras. O tamanho da janela é exibido. Os intervalos de entrega têm filtro de pausa do host. Os da superfície usam horários crescentes separados por menos de um segundo. A linha de FPS continua sendo um contador de entrega no caminho direto. A latência mão-tela precisa de medida física. A saída detalhada do decodificador também inclui média, pico e quantidade de amostras.
+4. Recuperado o ajuste de 25% a 100%, em passos de cinco, com padrão de 75% para o mouse relativo capturado no perfil Mi Box. A escala antecede o acumulador fracionário. Ganho e atraso são dimensões diferentes.
+5. Recuperada no Vulkan da Box a reação a quatro novos descartes de fila em uma janela de até um segundo, com alvo acima de um ciclo e atraso livre. A reação fixa o alvo em um ciclo e respeita a configuração manual. No simulador nativo do projeto reproduzi também um teste preexistente que falhava neste compilador quando o driver não informava margem. A guarda caía abaixo do valor inicial e o atraso subia para dois ciclos. A nova revisão aplica um piso à guarda aprendida ao usar a preferência por um ciclo. O simulador também verificou a possibilidade de subir o atraso quando o compositor realmente exige mais tempo. O novo piso é uma mudança adicional ao comportamento recuperado do APK.
+6. Acrescentado o cabeçalho padrão C++ que declara std::llabs. Sua ausência impedia a compilação dos testes de cadência em um dos compiladores de desktop.
+
+Regressões e medidas
+Os ensaios nativos de FramePacer e PresentScheduler passaram. O ensaio de recuperação usou o código Java do projeto, uma série sintética com trânsito de 10 ms, um segundo a 50 ms e retorno a 10 ms. Mediu o tempo até a margem excedente cair a no máximo 5 ms. Com a mesma correção do índice nos dois lados, a regra por quadro e a regra por tempo deram, respectivamente, 6,85 s e 2,92 s a 13 FPS, 4,56 s e 3,04 s a 25 FPS e 3,10 s nas duas a 60 FPS. Esses números descrevem quanto tempo uma margem demora para desaparecer e não quantificam atraso direto do cursor. O ensaio é posterior ao aquecimento. O “tic-tac” inicial ainda depende de reprodução na Box.
+
+Referência para comparar na Box
+Usar o APK local de referência e a edição de revisão no mesmo PC, com o mesmo jogo ou vídeo, rede e perfil. Conferir manualmente OpenGL ES, ritmo Mi Box, resolução, codec, taxa de bits e sensibilidade nos dois pacotes; cada instalação mantém seus próprios dados. Registrar o primeiro movimento após o pareamento, os primeiros dez segundos e a mesma cena intensa. Na foto anterior do APK local, 60,07 FPS de entrada e entrega correspondiam a 16,7 / 19,7 / 24,6 ms na série de entrega. Comparar essa referência com a linha Entrega ao Android. A nova linha Superfície acrescenta outra medida. Para uma conclusão sobre o mouse, filmar mão e tela no mesmo enquadramento.
+
+Leitura das duas fotos do APK local
+A 60,07 FPS de entrada e entrega, o período de referência é 1000/60,07 = 16,65 ms. A foto mostra p50 de 16,7 ms, p95 de 19,7 ms e p99 de 24,6 ms. Os excedentes sobre esse período são aproximadamente 0,05, 3,05 e 7,95 ms. A média de 6,32 ms de decodificação não revela se houve picos. A 25,21 FPS o período médio é de 39,67 ms, e as leituras são 32,8, 36,4 e 49,2 ms. Um percentil resume a distribuição de intervalos, ao passo que a linha FPS conta quadros por janela. As fotos mostram cargas diferentes do mesmo APK local, não um antes e depois da revisão. Para vídeo de 24 ou 30 FPS e chat estático, avaliar a regularidade e a resposta quando a imagem muda. Repetir a mesma imagem a cada varredura da TV não cria novos quadros de conteúdo.
+
+Fontes e alcance
+Android Developers, OnFrameRenderedListener. A documentação descreve o instante de renderização na superfície e os limites da notificação. https://developer.android.com/reference/android/media/MediaCodec.OnFrameRenderedListener
+Android Developers, Frame Pacing library. O guia explica o efeito do espaçamento entre apresentações e da fila sobre a suavidade. O MiWire usa sua própria implementação. https://developer.android.com/games/sdk/frame-pacing
+O patch desta revisão, os testes reproduzíveis no repositório, a comparação com o APK local e as duas fotos fundamentam os achados específicos do MiWire.
+
+Validação final
+Revisão Git b1c12389f9642712186c90f2d30549a307c85216. APK ARMv7, pacote com.miwire.teste.revisao, compilação de teste otimizada e assinada com certificado de desenvolvimento. SHA-256 1fd5609c2da7e36c2622ae85c18e5562ec9bccd5c3556586aa5a137b78973de0.
+Suíte JVM/Android: 1178 aprovações, 7 casos ignorados, zero falhas. Gradle, lint com a baseline do projeto, integridade ZIP, assinatura e alinhamento verificados. A validação física do mouse e dos picotes permanece pendente.

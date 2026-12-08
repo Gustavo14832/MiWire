@@ -1,0 +1,13 @@
+beforeProject { project ->
+    if (project.path == ':app') {
+        project.plugins.withId('com.android.application') {
+            project.androidComponents.finalizeDsl { android ->
+                def candidate = android.buildTypes.getByName('release')
+                candidate.applicationIdSuffix = '.teste.revisao'
+                candidate.versionNameSuffix = '-box-revisao'
+                candidate.resValue 'string', 'app_label', 'MiWire Box Revisão'
+                candidate.signingConfig = android.signingConfigs.getByName('debug')
+            }
+        }
+    }
+}
