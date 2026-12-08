@@ -411,7 +411,7 @@
             android:defaultValue="false" />
         <com.limelight.preferences.SeekBarPreference
             android:key="seekbar_mibox_mouse_sensitivity"
-            android:defaultValue="75"
+            android:defaultValue="100"
             seekbar:min="25"
             android:max="100"
             seekbar:step="5"

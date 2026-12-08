@@ -28,11 +28,12 @@ public class HostFrameTimelineTest {
         long previousArrival = 0;
         for (int i = 0; i < 15 * fps; i++) {
             long pts = i * 1_000_000_000L / fps;
-            long transit = i >= 3 * fps && i < 4 * fps ? 50 * MS : 10 * MS;
+            // Keep the burst within the Mi Box margin so this isolates the decay rate.
+            long transit = i >= 3 * fps && i < 4 * fps ? 20 * MS : 10 * MS;
             long arrival = Math.max(previousArrival + 100_000L, pts + transit);
             previousArrival = arrival;
             long target = timeline.onFrameDecoded(pts, arrival);
-            if (i >= 4 * fps && target - pts - 16_666_666L <= 15 * MS) {
+            if (i >= 4 * fps && target - pts - 16_666_666L <= 11_250_000L) {
                 return (double) i / fps - 4;
             }
         }
@@ -44,5 +45,45 @@ public class HostFrameTimelineTest {
         assertTrue(recoverySeconds(13, false) - recoverySeconds(13, true) > 3.5);
         assertTrue(recoverySeconds(25, false) - recoverySeconds(25, true) > 1);
         assertEquals(recoverySeconds(60, false), recoverySeconds(60, true), 0.05);
+    }
+
+    @Test
+    public void burstCannotReserveMoreThanTenMsAboveRecentMinimum() {
+        HostFrameTimeline box = new HostFrameTimeline(60, PreferenceConfiguration.JITTER_BUFFER_LOW_LATENCY, true);
+        HostFrameTimeline other = new HostFrameTimeline(60, PreferenceConfiguration.JITTER_BUFFER_LOW_LATENCY, false);
+        long period = 16_666_666L;
+        // Independent clock origins: the observed transit includes an arbitrary offset.
+        long baseline = -7_000 * MS;
+        long lastArrival = 0;
+        for (int i = 0; i < 360; i++) {
+            long pts = 10_000 * MS + i * period;
+            long transit = baseline + (i >= 120 && i < 150 ? 40 * MS : 0);
+            long now = Math.max(lastArrival + 100_000L, pts + transit);
+            lastArrival = now;
+            long boxTarget = box.onFrameDecoded(pts, now);
+            long otherTarget = other.onFrameDecoded(pts, now);
+            assertTrue(boxTarget <= pts + baseline + 10 * MS + period);
+            if (i < 120) assertEquals(pts + baseline + period, boxTarget);
+            if (i == 149) {
+                assertEquals(pts + baseline + 10 * MS + period, boxTarget);
+                assertEquals(pts + baseline + 40 * MS + period, otherTarget);
+            }
+        }
+    }
+
+    @Test
+    public void updatesTheCapWhenTheBaselineImprovesOrExpires() {
+        HostFrameTimeline box = new HostFrameTimeline(60, PreferenceConfiguration.JITTER_BUFFER_LOW_LATENCY, true);
+        long period = 16_666_666L;
+        long pts = 0;
+        for (int i = 0; i < 35; i++) {
+            pts += 100 * MS;
+            box.onFrameDecoded(pts, pts + 60 * MS);
+        }
+        pts += 100 * MS;
+        assertEquals(pts + 30 * MS + period, box.onFrameDecoded(pts, pts + 20 * MS));
+        // A sparse desktop can resume with a different baseline after the window expires.
+        pts += 3_000 * MS;
+        assertEquals(pts + 70 * MS + period, box.onFrameDecoded(pts, pts + 70 * MS));
     }
 }

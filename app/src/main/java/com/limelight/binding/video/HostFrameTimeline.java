@@ -21,6 +21,7 @@ class HostFrameTimeline {
     private static final long MAX_PTS_BACKSTEP_NS = 100_000_000L;
     private static final long MAX_PTS_GAP_NS = 5_000_000_000L;
     private static final int CAPACITY = 1024;
+    private static final long MIBOX_MAX_JITTER_MARGIN_NS = 10_000_000L;
 
     // Ring buffer of recent samples
     private final long[] arrivalNs = new long[CAPACITY];
@@ -145,6 +146,11 @@ class HostFrameTimeline {
         }
         else {
             offsetNs -= (offsetNs - target) / decayDivisor;
+        }
+        if (miBoxRecovery) {
+            // The fastest transit in this window includes the clock offset between devices.
+            // Bound only the extra jitter margin, including any excess left over from a burst.
+            offsetNs = Math.min(offsetNs, scratch[0] + MIBOX_MAX_JITTER_MARGIN_NS);
         }
         previousArrivalNs = nowNs;
         if (!warmingUp) {

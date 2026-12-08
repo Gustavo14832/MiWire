@@ -75,8 +75,9 @@ public class MiBoxOptimizationTest {
     }
 
     @Test
-    public void mouseSensitivityIsClampedAndDefaultsToLocalTestValue() {
-        assertEquals(75, PreferenceConfiguration.readPreferences(context).miBoxMouseSensitivity);
+    public void mouseSensitivityIsClampedAndDefaultsToUnscaledRelativeInput() {
+        assertEquals(100, PreferenceConfiguration.readPreferences(context).miBoxMouseSensitivity);
+        assertFalse(PreferenceConfiguration.readPreferences(context).absoluteMouseMode);
         prefs.edit().putInt("seekbar_mibox_mouse_sensitivity", 2).commit();
         assertEquals(25, PreferenceConfiguration.readPreferences(context).miBoxMouseSensitivity);
         prefs.edit().putInt("seekbar_mibox_mouse_sensitivity", 140).commit();
@@ -96,7 +97,9 @@ public class MiBoxOptimizationTest {
         assertEquals("60", prefs.getString("list_fps", ""));
         assertEquals(35000, prefs.getInt("seekbar_bitrate_kbps", 0));
         assertEquals("forceh265", prefs.getString("video_format", ""));
-        assertEquals("vulkan", prefs.getString("video_renderer", ""));
+        assertEquals("direct", prefs.getString("video_renderer", ""));
+        assertTrue(PreferenceConfiguration.readPreferences(context).enablePerfOverlay);
+        assertFalse(PreferenceConfiguration.readPreferences(context).enablePerfOverlayLite);
         assertEquals("high", prefs.getString("spatial_dithering", ""));
         assertEquals("balanced", prefs.getString("vulkan_sharpening", ""));
         assertTrue(prefs.getBoolean("checkbox_full_range", false));
@@ -135,12 +138,16 @@ public class MiBoxOptimizationTest {
                 .putInt("seekbar_bitrate_kbps", 50000)
                 .putString("list_fps", "120")
                 .putString("vulkan_sharpening", "off")
+                .putString("video_renderer", "vulkan")
+                .putBoolean("checkbox_enable_perf_overlay", false)
                 .putBoolean("checkbox_full_range", false)
                 .commit();
         PreferenceConfiguration.seedTvGamingDefaultsIfNeeded(prefs, true);
         assertEquals(50000, prefs.getInt("seekbar_bitrate_kbps", 0));
         assertEquals("120", prefs.getString("list_fps", ""));
         assertEquals("off", prefs.getString("vulkan_sharpening", ""));
+        assertEquals("vulkan", prefs.getString("video_renderer", ""));
+        assertFalse(PreferenceConfiguration.readPreferences(context).enablePerfOverlay);
         assertFalse(prefs.getBoolean("checkbox_full_range", true));
     }
 
@@ -174,7 +181,7 @@ public class MiBoxOptimizationTest {
         assertTrue(prefs.getBoolean("checkbox_disable_warnings", false));
         assertFalse(prefs.getBoolean("checkbox_exact_slices", true));
         assertEquals(20, prefs.getInt("seekbar_max_pending_audio_ms", 0));
-        assertEquals("vulkan", prefs.getString("video_renderer", ""));
+        assertEquals("direct", prefs.getString("video_renderer", ""));
         assertEquals("high", prefs.getString("spatial_dithering", ""));
         assertEquals("balanced", prefs.getString("vulkan_sharpening", ""));
         assertTrue(prefs.getBoolean("checkbox_full_range", false));

@@ -12,10 +12,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+- The OpenGL ES test build starts Android TV with direct rendering, Mi Box 60 Hz pacing,
+  relative mouse input at 100% and detailed statistics. Its direct Mi Box scheduler
+  limits the jitter margin to 10 ms above the fastest transit in the current window.
 - Mi Box direct rendering recovers excess scheduling delay by elapsed time. The detailed
   overlay labels frame releases and reports available surface timing samples separately.
-- Captured relative mouse sensitivity in Mi Box mode defaults to 75% and can be set to
-  25–100%. Mi Box Vulkan presentation returns to one refresh after repeated queue overflow.
+- Captured relative mouse sensitivity in Mi Box mode can be set to 25–100%.
+  Mi Box Vulkan presentation returns to one refresh after repeated queue overflow.
 
 ### Changed
 
