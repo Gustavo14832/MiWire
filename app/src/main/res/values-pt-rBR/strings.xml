@@ -947,6 +947,7 @@
     <string name="perf_overlay_surface_intervals">Superfície: p50/95/99 %1$.1f/%2$.1f/%3$.1f ms (n=%4$d)</string>
     <string name="perf_overlay_surface_gaps">Intervalos acima de 1,5 ciclos: %1$d · maior %2$.1f ms</string>
     <string name="perf_overlay_codec_sync">Decodificação ativa: síncrona</string>
+    <string name="perf_overlay_arrival_gap">Maior intervalo na entrada (ms), origem/primeiro pacote/quadro montado/app: %1$s/%2$.1f/%3$.1f/%4$.1f · salto de ID %5$d</string>
     <string name="perf_overlay_codec_async">Decodificação ativa: assíncrona</string>
     <string name="perf_overlay_codec_async_lfr">Decodificação ativa: assíncrona com LFR</string>
 </resources>

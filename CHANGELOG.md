@@ -12,6 +12,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+- For direct rendering, the detailed overlay matches the largest gap at decoder
+  submission to the source, first packet and assembly times of that same frame pair.
 - Mi Box direct rendering can use opt-in async decode with its existing pacer and retries
   synchronously if setup fails. The detailed overlay shows the active decoder mode and
   counts long surface intervals beyond the percentiles.

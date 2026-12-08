@@ -1058,6 +1058,7 @@
     <string name="perf_overlay_surface_intervals">Surface: p50/95/99 %1$.1f/%2$.1f/%3$.1f ms (n=%4$d)</string>
     <string name="perf_overlay_surface_gaps">Surface gaps over 1.5 refreshes: %1$d · longest %2$.1f ms</string>
     <string name="perf_overlay_codec_sync">Decode mode: synchronous</string>
+    <string name="perf_overlay_arrival_gap">Largest input gap (ms), source/first packet/assembled/app: %1$s/%2$.1f/%3$.1f/%4$.1f · frame step %5$d</string>
     <string name="perf_overlay_codec_async">Decode mode: asynchronous</string>
     <string name="perf_overlay_codec_async_lfr">Decode mode: asynchronous with LFR</string>
 </resources>

@@ -156,6 +156,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     private int frameIntervalCount;
     private int frameIntervalNext;
     private long lastFrameArrivalNs;
+    private final FrameArrivalTiming frameArrivalTiming = new FrameArrivalTiming();
 
     private void recordFrameArrival(long nowNs) {
         if (lastFrameArrivalNs != 0) {
@@ -2002,13 +2003,18 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         }
 
         if (frameNumber != lastFrameNumber) {
-            recordFrameArrival(System.nanoTime());
+            long nowNs = System.nanoTime();
+            recordFrameArrival(nowNs);
+            if (prefs.enablePerfOverlay && !prefs.enablePerfOverlayLite && vulkanRenderer == null && !pyrowave) {
+                frameArrivalTiming.record(frameNumber, presentationTimeUs, receiveTimeUs, enqueueTimeUs, nowNs / 1000L);
+            }
         }
 
         lastFrameNumber = frameNumber;
 
         // Flip stats windows roughly every second
         if (SystemClock.uptimeMillis() >= activeWindowVideoStats.measurementStartTimestamp + 1000) {
+            FrameArrivalTiming.Gap longestArrivalGap = frameArrivalTiming.takeLongest();
             if (vulkanRenderer != null) {
                 activeWindowVideoStats.totalFramesRendered += vulkanRenderer.takePresentedFrames();
                 if (pyrowave) {
@@ -2106,6 +2112,13 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                         sb.append(context.getString(R.string.perf_overlay_one_percent_low, low));
                     }
                     sb.append('\n');
+                    if (longestArrivalGap != null) {
+                        sb.append(context.getString(R.string.perf_overlay_arrival_gap,
+                                longestArrivalGap.hostUs() < 0 ? "—" :
+                                        String.format(Locale.US, "%.1f", longestArrivalGap.hostUs() / 1000.0),
+                                longestArrivalGap.receiveUs() / 1000.0, longestArrivalGap.assembledUs() / 1000.0,
+                                longestArrivalGap.submitUs() / 1000.0, longestArrivalGap.frameStep())).append('\n');
+                    }
                     if (pyrowave) {
                         // Only PyroWave delivers frames with gaps in them
                         sb.append(context.getString(R.string.perf_overlay_netdrops_partial,
