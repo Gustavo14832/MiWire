@@ -24,7 +24,6 @@ import com.limelight.nvstream.jni.MoonBridge;
 import com.limelight.preferences.PreferenceConfiguration;
 import com.limelight.utils.TrafficStatsHelper;
 
-import android.annotation.TargetApi;
 import android.app.Activity;
 import android.content.Context;
 import android.media.MediaCodec;
@@ -1441,7 +1440,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         choreographerHandler.post(new Runnable() {
             @Override
             public void run() {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && sampleDirectDisplay) {
+                if (sampleDirectDisplay) {
                     startDirectDisplaySampling();
                 } else {
                     Choreographer.getInstance().postFrameCallback(MediaCodecDecoderRenderer.this);
@@ -1450,8 +1449,10 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         });
     }
 
-    @TargetApi(Build.VERSION_CODES.TIRAMISU)
     private void startDirectDisplaySampling() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            return;
+        }
         Choreographer choreographer = Choreographer.getInstance();
         choreographer.postVsyncCallback(new Choreographer.VsyncCallback() {
             @Override
