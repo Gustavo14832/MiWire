@@ -299,16 +299,15 @@ public final class AsyncCodecAdapter {
         return acceptingBuffers && callbackGeneration == generation;
     }
 
-    public void attachIfNeeded(final MediaCodec codec,
+    public boolean attachIfNeeded(final MediaCodec codec,
                                final int callbackOsPriority,
                                final Callbacks callbacks,
                                final OutputRelease release) {
-        if (codec == null) return;
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return;
+        if (codec == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return false;
 
         // Already attached to this codec instance and callback thread is alive
         if (callbackInstalled && attachedCodec == codec && callbackThread != null && callbackThread.isAlive()) {
-            return;
+            return true;
         }
 
         // Codec instance changed: hard detach previous one (defensive)
@@ -345,12 +344,13 @@ public final class AsyncCodecAdapter {
             callbackHandler = null;
             attachedCodec = null;
             callbackInstalled = false;
-            return;
+            return false;
         }
 
 
         attachedCodec = codec;
         callbackInstalled = true;
+        return true;
     }
 
     // The codec callback for a new attach, delivering on handler; it lets buffers in again. Tests

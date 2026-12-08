@@ -12,6 +12,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+- Mi Box direct rendering can use opt-in async decode with its existing pacer and retries
+  synchronously if setup fails. The detailed overlay shows the active decoder mode and
+  counts long surface intervals beyond the percentiles.
+- Correct the LFR settings descriptions. Async LFR keeps the newest waiting frame in
+  compatible modes. Mi Box pacing retains its own timing policy.
 - At 1080p60 and other matching 60 Hz modes, Mi Box direct rendering keeps consecutive
   frame timestamps one display period apart when a small correction fits the jitter budget.
 - The OpenGL ES test build starts Android TV with direct rendering, Mi Box 60 Hz pacing,

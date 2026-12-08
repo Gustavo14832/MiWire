@@ -188,10 +188,10 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     }
 
     // Async decode (from Artemide, opt-in): MediaCodec reports ready input and output buffers
-    // through callbacks instead of being polled. Only used by the direct renderer without host
-    // frame timing, decided each time the decoder is configured.
+    // through callbacks instead of being polled. The direct Mi Box pacer can consume either.
     private final AsyncCodecAdapter asyncCodec = new AsyncCodecAdapter();
     private volatile boolean useAsyncCodec;
+    private boolean asyncRejectedByCodec;
     private final AsyncCodecAdapter.OutputRelease asyncOutputRelease =
             (codec, index) -> codec.releaseOutputBuffer(index, false);
     private final AsyncCodecAdapter.Callbacks asyncCallbacks = new AsyncCodecAdapter.Callbacks() {
@@ -814,16 +814,60 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
         Surface decoderSurface = vulkanRenderer != null ? vulkanRenderer.getDecoderSurface() : outputSurface;
 
-        // Async decode needs its callbacks installed before configure(). The Vulkan renderer and
-        // host frame timing keep the polling path they were written for.
-        useAsyncCodec = prefs.asyncDecode && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
-                vulkanRenderer == null && hostFrameTimeline == null;
-        if (useAsyncCodec) {
-            asyncCodec.setPreferLowerDelays(prefs.asyncLfr);
-            asyncCodec.attachIfNeeded(videoDecoder, Process.THREAD_PRIORITY_URGENT_DISPLAY, asyncCallbacks, asyncOutputRelease);
-            LimeLog.info("Async decode enabled" + (prefs.asyncLfr ? " with LFR" : ""));
+        useAsyncCodec = false;
+        if (prefs.asyncDecode && !asyncRejectedByCodec &&
+                supportsAsyncDecode(prefs.framePacing, vulkanRenderer != null, Build.VERSION.SDK_INT)) {
+            asyncCodec.setPreferLowerDelays(usesAsyncLfr(prefs.asyncLfr, prefs.framePacing));
+            useAsyncCodec = asyncCodec.attachIfNeeded(videoDecoder, Process.THREAD_PRIORITY_URGENT_DISPLAY,
+                    asyncCallbacks, asyncOutputRelease);
+            if (!useAsyncCodec) {
+                asyncRejectedByCodec = true;
+                LimeLog.warning("Async callback unavailable, using synchronous decode");
+            }
         }
 
+        try {
+            configureAndStartMediaCodec(format, decoderSurface, outputSurface);
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            if (!useAsyncCodec) throw e;
+            LimeLog.warning("Codec rejected async setup, retrying synchronously: " + e);
+            detachAsyncCodec();
+            useAsyncCodec = false;
+            asyncRejectedByCodec = true;
+            videoDecoder.reset();
+            configureAndStartMediaCodec(format, decoderSurface, outputSurface);
+        }
+
+        MediaCodecHelper.applyLowLatencyAfterStart(videoDecoder);
+        if (useAsyncCodec) {
+            LimeLog.info("Async decode enabled" + (usesAsyncLfr(prefs.asyncLfr, prefs.framePacing) ? " with LFR" : ""));
+        }
+        surfacePacingStats = null;
+        if (vulkanRenderer == null && hostFrameTimeline != null && prefs.enablePerfOverlay &&
+                !prefs.enablePerfOverlayLite && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+                !USE_FRAME_RENDER_TIME) {
+            // A fresh window per codec configuration keeps late callbacks from a retired
+            // decoder out of the new session. Use the driver's timestamp, not callback time.
+            PacingStats surface = new PacingStats();
+            videoDecoder.setOnFrameRenderedListener((codec, ptsUs, renderedNs) -> {
+                if (ptsUs != Long.MAX_VALUE) {
+                    surface.recordPresent(renderedNs);
+                }
+            }, null);
+            surfacePacingStats = surface;
+        }
+    }
+
+    static boolean supportsAsyncDecode(int framePacing, boolean vulkan, int sdk) {
+        return sdk >= Build.VERSION_CODES.M && !vulkan &&
+                framePacing != PreferenceConfiguration.FRAME_PACING_HOST_TIMED;
+    }
+
+    static boolean usesAsyncLfr(boolean enabled, int framePacing) {
+        return enabled && !PreferenceConfiguration.isHostTimedPacing(framePacing);
+    }
+
+    private void configureAndStartMediaCodec(MediaFormat format, Surface decoderSurface, Surface outputSurface) {
         videoDecoder.configure(format, decoderSurface, null, 0);
 
         // The stream's frame rate on the surface, for the direct renderer. The Vulkan renderer paces
@@ -842,30 +886,10 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         spsBuffers.clear();
         ppsBuffers.clear();
 
-        // This will contain the actual accepted input format attributes
         inputFormat = videoDecoder.getInputFormat();
-        LimeLog.info("Input format: "+inputFormat);
-
+        LimeLog.info("Input format: " + inputFormat);
         videoDecoder.setVideoScalingMode(MediaCodec.VIDEO_SCALING_MODE_SCALE_TO_FIT);
-
-        // Start the decoder
         videoDecoder.start();
-        MediaCodecHelper.applyLowLatencyAfterStart(videoDecoder);
-        surfacePacingStats = null;
-        if (vulkanRenderer == null && hostFrameTimeline != null && prefs.enablePerfOverlay &&
-                !prefs.enablePerfOverlayLite && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
-                !USE_FRAME_RENDER_TIME) {
-            // A fresh window per codec configuration keeps late callbacks from a retired
-            // decoder out of the new session. Use the driver's timestamp, not callback time.
-            PacingStats surface = new PacingStats();
-            videoDecoder.setOnFrameRenderedListener((codec, ptsUs, renderedNs) -> {
-                if (ptsUs != Long.MAX_VALUE) {
-                    surface.recordPresent(renderedNs);
-                }
-            }, null);
-            surfacePacingStats = surface;
-        }
-
     }
 
     private boolean tryConfigureDecoder(MediaCodecInfo selectedDecoderInfo, MediaFormat format, boolean throwOnCodecError) {
@@ -892,6 +916,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             }
         } finally {
             if (!configured && videoDecoder != null) {
+                detachAsyncCodec();
+                useAsyncCodec = false;
                 videoDecoder.release();
                 videoDecoder = null;
             }
@@ -1558,7 +1584,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                                 // For balanced frame pacing case, the Choreographer callback will handle rendering.
                                 // We just put all frames into the output buffer queue and let it handle things.
 
-                                if (prefs.syncLfr) {
+                                if (!useAsyncCodec && prefs.syncLfr) {
                                     // Sync LFR (from Artemide): if newer frames are already decoded, this
                                     // one is stale, so keep only the newest. Bounded so the renderer can't
                                     // chase a decoder that keeps producing frames.
@@ -2101,6 +2127,12 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                                 (float)lastTwo.maxHostProcessingLatency / 10,
                                 (float)lastTwo.totalHostProcessingLatency / 10 / lastTwo.framesWithHostProcessingLatency)).append('\n');
                     }
+                    if (!pyrowave) {
+                        int mode = !useAsyncCodec ? R.string.perf_overlay_codec_sync :
+                                usesAsyncLfr(prefs.asyncLfr, prefs.framePacing)
+                                        ? R.string.perf_overlay_codec_async_lfr : R.string.perf_overlay_codec_async;
+                        sb.append(context.getString(mode)).append('\n');
+                    }
                     if (!pyrowave && lastTwo.decoderSamples == 0) {
                         sb.append(context.getString(R.string.perf_overlay_codec_wait));
                     } else if (!pyrowave) {
@@ -2136,10 +2168,13 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                     }
                     PacingStats surface = surfacePacingStats;
                     if (surface != null) {
-                        PacingStats.Snapshot shown = surface.snapshot();
+                        float hz = displayRefreshRateHz > 1f ? displayRefreshRateHz : 60f;
+                        PacingStats.Snapshot shown = surface.snapshot(1500f / hz);
                         if (shown.sampleCount >= 16) {
                             sb.append('\n').append(context.getString(R.string.perf_overlay_surface_intervals,
                                     shown.p50Ms, shown.p95Ms, shown.p99Ms, shown.sampleCount));
+                            sb.append('\n').append(context.getString(R.string.perf_overlay_surface_gaps,
+                                    shown.longIntervalCount, shown.maxMs));
                         }
                     }
                     if (perfListener != null) {

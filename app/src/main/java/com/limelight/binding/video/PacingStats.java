@@ -20,6 +20,8 @@ public final class PacingStats {
         public float p95Ms;
         public float p99Ms;
         public int sampleCount;
+        public int longIntervalCount;
+        public float maxMs;
     }
 
     public synchronized void recordPresent(long presentTimeNs) {
@@ -50,7 +52,11 @@ public final class PacingStats {
         }
     }
 
-    public synchronized Snapshot snapshot() {
+    public Snapshot snapshot() {
+        return snapshot(Float.POSITIVE_INFINITY);
+    }
+
+    public synchronized Snapshot snapshot(float longIntervalMs) {
         Snapshot snap = new Snapshot();
         snap.sampleCount = count;
         if (count == 0) {
@@ -62,6 +68,10 @@ public final class PacingStats {
         snap.p50Ms = sorted[(int) (count * 0.50f)];
         snap.p95Ms = sorted[Math.min(count - 1, (int) (count * 0.95f))];
         snap.p99Ms = sorted[Math.min(count - 1, (int) (count * 0.99f))];
+        snap.maxMs = sorted[count - 1];
+        for (int i = count - 1; i >= 0 && sorted[i] > longIntervalMs; i--) {
+            snap.longIntervalCount++;
+        }
         return snap;
     }
 

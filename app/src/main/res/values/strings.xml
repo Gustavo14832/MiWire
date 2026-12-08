@@ -609,11 +609,11 @@
     <string name="vsync_mode_vsync">V-Sync</string>
     <string name="vsync_mode_fast">Fast V-Sync</string>
     <string name="title_checkbox_sync_lfr">Sync: LFR (Experimental)</string>
-    <string name="summary_checkbox_sync_lfr">Balanced pacing on the direct renderer: discard frames that are already stale when decoded and show only the newest. May drop more frames under load. The other pacing modes already do this.</string>
+    <string name="summary_checkbox_sync_lfr">With synchronous decode and Balanced pacing on the direct renderer, discard queued frames in favor of the newest ready frame.</string>
     <string name="title_checkbox_async_decode">Async decode (Experimental)</string>
-    <string name="summary_checkbox_async_decode">The decoder reports ready frames as they happen instead of being checked in a loop. Direct renderer only, not with host frame timing. Turn off if video stalls or stutters.</string>
+    <string name="summary_checkbox_async_decode">The direct renderer receives decoder callbacks. Works with Mi Box 60 Hz. Sync to host timing and Vulkan use synchronous decode.</string>
     <string name="title_checkbox_async_lfr">Async: LFR (Experimental)</string>
-    <string name="summary_checkbox_async_lfr">With async decode, keep only the newest decoded frame waiting to be shown, for the lowest delay. May drop more frames under load.</string>
+    <string name="summary_checkbox_async_lfr">With async decode, discard queued frames in favor of the newest ready frame. Mi Box 60 Hz keeps frames for its pacer.</string>
 
     <!-- Starwire: on-screen full keyboard and automatic clipboard sync (from Artemide) -->
     <string name="overlay_menu_full_keyboard">Full Keyboard</string>
@@ -1056,4 +1056,8 @@
     <string name="summary_mibox_mouse_sensitivity">Adjusts the captured relative mouse in Mi Box pacing mode. The maximum setting preserves the original distance.</string>
     <string name="perf_overlay_release_intervals">Frame release: %1$s</string>
     <string name="perf_overlay_surface_intervals">Surface: p50/95/99 %1$.1f/%2$.1f/%3$.1f ms (n=%4$d)</string>
+    <string name="perf_overlay_surface_gaps">Surface gaps over 1.5 refreshes: %1$d · longest %2$.1f ms</string>
+    <string name="perf_overlay_codec_sync">Decode mode: synchronous</string>
+    <string name="perf_overlay_codec_async">Decode mode: asynchronous</string>
+    <string name="perf_overlay_codec_async_lfr">Decode mode: asynchronous with LFR</string>
 </resources>

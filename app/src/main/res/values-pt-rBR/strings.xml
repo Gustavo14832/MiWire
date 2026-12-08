@@ -309,11 +309,11 @@
     <string name="vsync_mode_vsync">V-Sync ativado (sem rasgos de tela)</string>
     <string name="vsync_mode_fast">Fast V-Sync (equilíbrio entre fluidez e delay)</string>
     <string name="title_checkbox_sync_lfr">Sincronização de baixa taxa de quadros (Sync LFR)</string>
-    <string name="summary_checkbox_sync_lfr">Sincroniza o renderizador quando a taxa de quadros do jogo for inferior à da tela</string>
+    <string name="summary_checkbox_sync_lfr">Com decodificação síncrona, ritmo equilibrado e OpenGL ES, descarta quadros da fila para priorizar o mais recente que estiver pronto.</string>
     <string name="title_checkbox_async_decode">Decodificação assíncrona</string>
-    <string name="summary_checkbox_async_decode">Processa a decodificação em thread paralela para desafogar a thread de renderização</string>
+    <string name="summary_checkbox_async_decode">O OpenGL ES recebe avisos do decoder quando há quadros prontos. Funciona com o ritmo Mi Box 60 Hz. O Vulkan e a sincronização com o host usam decodificação síncrona.</string>
     <string name="title_checkbox_async_lfr">LFR assíncrono</string>
-    <string name="summary_checkbox_async_lfr">Permite repetição assíncrona de quadros sem bloquear a fila de vídeo</string>
+    <string name="summary_checkbox_async_lfr">Com decodificação assíncrona, descarta quadros da fila para priorizar o mais recente que estiver pronto. O ritmo Mi Box 60 Hz mantém os quadros para o agendador.</string>
     <string name="title_pyrowave_late_frames">Tratamento de quadros atrasados (PyroWave)</string>
     <string name="summary_pyrowave_late_frames">Algoritmo de interpolação e descarte para evitar stuttering quando pacotes chegam fora de hora</string>
     <string name="pyrowave_late_frames_off">Desativado</string>
@@ -782,7 +782,7 @@
     <string name="impact_jitter_buffer">Buffers menores reduzem o atraso nos comandos; buffers maiores previnem microtravamentos.</string>
     <string name="impact_vsync">Elimina cortes horizontais (tearing) ao custo de pequena latência de exibição.</string>
     <string name="impact_sync_lfr">Evita repetições desnecessárias quando o jogo roda em taxa de quadros menor que o display.</string>
-    <string name="impact_async_decode">Desloca o processamento do decodificador para outra CPU, reduzindo engasgos na renderização.</string>
+    <string name="impact_async_decode">Usa avisos do decoder em vez de consultar a saída. O efeito depende do aparelho.</string>
     <string name="impact_async_lfr">Mantém o último quadro pronto sem atrasar a thread de vídeo principal.</string>
     <string name="impact_ultra_low_latency">Reduz filas internas ao mínimo para obter resposta imediata em jogos competitivos.</string>
     <string name="impact_surround">Áudio surround 5.1/7.1 usa largura de banda de som ligeiramente superior ao stereo.</string>
@@ -945,4 +945,8 @@
     <string name="summary_mibox_mouse_sensitivity">Ajusta o movimento relativo no ritmo Mi Box. O valor máximo preserva o deslocamento original.</string>
     <string name="perf_overlay_release_intervals">Entrega ao Android: %1$s</string>
     <string name="perf_overlay_surface_intervals">Superfície: p50/95/99 %1$.1f/%2$.1f/%3$.1f ms (n=%4$d)</string>
+    <string name="perf_overlay_surface_gaps">Intervalos acima de 1,5 ciclos: %1$d · maior %2$.1f ms</string>
+    <string name="perf_overlay_codec_sync">Decodificação ativa: síncrona</string>
+    <string name="perf_overlay_codec_async">Decodificação ativa: assíncrona</string>
+    <string name="perf_overlay_codec_async_lfr">Decodificação ativa: assíncrona com LFR</string>
 </resources>
