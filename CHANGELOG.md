@@ -12,6 +12,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+- On Android 13 and later, direct Mi Box 60 Hz pacing uses the display's VSYNC
+  phase to avoid assigning consecutive ready frames to the same refresh when
+  the next slot fits the existing latency budget.
 - For direct rendering, the detailed overlay matches the largest gap at decoder
   submission to the source, first packet and assembly times of that same frame pair.
 - Mi Box direct rendering can use opt-in async decode with its existing pacer and retries

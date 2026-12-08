@@ -262,6 +262,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
     // Direct renderer in the host frame timing pacing mode
     private HostFrameTimeline hostFrameTimeline;
+    private long directCadencePeriodNs;
+    private volatile long directExpectedPresentNs;
 
     private MediaCodecInfo findAvcDecoder() {
         MediaCodecInfo decoder = MediaCodecHelper.findProbableSafeDecoder("video/avc", MediaCodecInfo.CodecProfileLevel.AVCProfileHigh);
@@ -1424,8 +1426,9 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     }
 
     private void startChoreographerThread() {
-        if (prefs.framePacing != PreferenceConfiguration.FRAME_PACING_BALANCED || vulkanRenderer != null) {
-            // Not using Choreographer in this pacing mode, or the Vulkan renderer paces frames
+        boolean sampleDirectDisplay = directCadencePeriodNs > 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU;
+        if (vulkanRenderer != null || (!sampleDirectDisplay &&
+                prefs.framePacing != PreferenceConfiguration.FRAME_PACING_BALANCED)) {
             return;
         }
 
@@ -1438,7 +1441,26 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         choreographerHandler.post(new Runnable() {
             @Override
             public void run() {
-                Choreographer.getInstance().postFrameCallback(MediaCodecDecoderRenderer.this);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && sampleDirectDisplay) {
+                    startDirectDisplaySampling();
+                } else {
+                    Choreographer.getInstance().postFrameCallback(MediaCodecDecoderRenderer.this);
+                }
+            }
+        });
+    }
+
+    @TargetApi(Build.VERSION_CODES.TIRAMISU)
+    private void startDirectDisplaySampling() {
+        Choreographer choreographer = Choreographer.getInstance();
+        choreographer.postVsyncCallback(new Choreographer.VsyncCallback() {
+            @Override
+            public void onVsync(Choreographer.FrameData frameData) {
+                // Publish the clock phase only. The decoder thread still submits each buffer.
+                if (!stopping) {
+                    directExpectedPresentNs = frameData.getPreferredFrameTimeline().getExpectedPresentationTimeNanos();
+                    choreographer.postVsyncCallback(this);
+                }
             }
         });
     }
@@ -1460,9 +1482,11 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             displayRefreshRateHz = 60f;
         }
         // Restrict 1:1 correction to Mi Box sessions whose reported mode is close to 60 Hz.
-        final long directCadencePeriodNs = prefs.framePacing == PreferenceConfiguration.FRAME_PACING_MIBOX_60HZ &&
+        directCadencePeriodNs = vulkanRenderer == null &&
+                prefs.framePacing == PreferenceConfiguration.FRAME_PACING_MIBOX_60HZ &&
                 refreshRate == 60 && Math.abs(displayRefreshRateHz - refreshRate) < 1f
                 ? (long) (1_000_000_000d / displayRefreshRateHz) : 0L;
+        directExpectedPresentNs = 0L;
         final AdpfHelper adpf = new AdpfHelper(context, AdpfHelper.DEFAULT_CPU_TARGET_NS);
         adpfHelper = adpf;
 
@@ -1521,7 +1545,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                                 // SurfaceFlinger holds a frame until then and skips any that a
                                 // newer frame has replaced by the time it's due.
                                 long renderTimeNs = hostFrameTimeline.onFrameDecoded(
-                                        presentationTimeUs * 1000, System.nanoTime(), directCadencePeriodNs);
+                                        presentationTimeUs * 1000, System.nanoTime(),
+                                        directCadencePeriodNs, directExpectedPresentNs);
                                 videoDecoder.releaseOutputBuffer(lastIndex, renderTimeNs);
                                 pacingStats.recordPresent(System.nanoTime(), presentationTimeUs, prefs.fps);
                                 activeWindowVideoStats.totalFramesRendered++;

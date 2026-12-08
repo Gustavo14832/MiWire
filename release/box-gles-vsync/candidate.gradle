@@ -1,0 +1,15 @@
+// Build with -PmiwireBoxLocal=true -I release/box-gles-vsync/candidate.gradle :app:assembleNonRootRelease
+beforeProject { project ->
+    if (project.path == ':app') {
+        project.plugins.withId('com.android.application') {
+            project.androidComponents.finalizeDsl { android ->
+                android.defaultConfig.versionCode = 330
+                def candidate = android.buildTypes.getByName('release')
+                candidate.applicationIdSuffix = '.teste.gles'
+                candidate.versionNameSuffix = '-box-gles-vsync'
+                candidate.resValue 'string', 'app_label', 'MiWire Box GLES'
+                candidate.signingConfig = android.signingConfigs.getByName('debug')
+            }
+        }
+    }
+}

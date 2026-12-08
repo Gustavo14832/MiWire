@@ -104,6 +104,87 @@ public class HostFrameTimelineTest {
     }
 
     @Test
+    public void displayPhasePreventsCollisionsFromAlternatingHostTimestamps() {
+        long period = 16_666_666L;
+        long phase = 7_100_000L;
+        HostFrameTimeline timeline = new HostFrameTimeline(60,
+                PreferenceConfiguration.JITTER_BUFFER_LOW_LATENCY, true);
+        long previousSlot = 0;
+        for (int i = 0; i < 240; i++) {
+            long pts = 10_000 * MS + i * period + (i % 2 == 0 ? 3 * MS : -3 * MS);
+            long decoded = pts + 10 * MS;
+            long expectedPresent = displaySlot(decoded, phase, period) * period + phase + period;
+            long target = timeline.onFrameDecoded(pts, decoded, period, expectedPresent);
+            long slot = displaySlot(target, phase, period);
+            assertTrue(target <= pts + 20 * MS + period);
+            assertTrue(target >= decoded + period / 2);
+            if (i > 65) {
+                assertEquals(previousSlot + 1, slot);
+            }
+            previousSlot = slot;
+        }
+    }
+
+    @Test
+    public void staleDisplayPhaseFallsBackToStreamTimestamps() {
+        long period = 16_666_666L;
+        HostFrameTimeline timeline = new HostFrameTimeline(60,
+                PreferenceConfiguration.JITTER_BUFFER_LOW_LATENCY, true);
+        HostFrameTimeline fallback = new HostFrameTimeline(60,
+                PreferenceConfiguration.JITTER_BUFFER_LOW_LATENCY, true);
+        for (int i = 0; i < 120; i++) {
+            long pts = 10_000 * MS + i * period + (i % 2 == 0 ? MS : -MS);
+            long decoded = pts + 10 * MS;
+            assertEquals(fallback.onFrameDecoded(pts, decoded, period),
+                    timeline.onFrameDecoded(pts, decoded, period, decoded - 3 * period));
+        }
+    }
+
+    @Test
+    public void displayPhaseDoesNotExtendSchedulingBudgetAfterASourcePause() {
+        long period = 16_666_666L;
+        long phase = 7_100_000L;
+        HostFrameTimeline timeline = new HostFrameTimeline(60,
+                PreferenceConfiguration.JITTER_BUFFER_LOW_LATENCY, true);
+        long pts = 10_000 * MS;
+        for (int i = 0; i < 120; i++) {
+            long decoded = pts + 10 * MS;
+            long expectedPresent = displaySlot(decoded, phase, period) * period + phase + period;
+            timeline.onFrameDecoded(pts, decoded, period, expectedPresent);
+            pts += period;
+        }
+
+        pts += 250 * MS;
+        long decoded = pts + 10 * MS;
+        long expectedPresent = displaySlot(decoded, phase, period) * period + phase + period;
+        assertEquals(pts + 10 * MS + period,
+                timeline.onFrameDecoded(pts, decoded, period, expectedPresent));
+    }
+
+    @Test
+    public void displayPhaseDoesNotHoldALateDecodedFrameForAnotherRefresh() {
+        long period = 16_666_666L;
+        long phase = 7_100_000L;
+        HostFrameTimeline timeline = new HostFrameTimeline(60,
+                PreferenceConfiguration.JITTER_BUFFER_LOW_LATENCY, true);
+        long pts = 10_000 * MS;
+        for (int i = 0; i < 120; i++) {
+            long decoded = pts + 10 * MS;
+            long expectedPresent = displaySlot(decoded, phase, period) * period + phase + period;
+            timeline.onFrameDecoded(pts, decoded, period, expectedPresent);
+            pts += period;
+        }
+
+        long decoded = pts + 42 * MS;
+        long expectedPresent = displaySlot(decoded, phase, period) * period + phase + period;
+        assertTrue(timeline.onFrameDecoded(pts, decoded, period, expectedPresent) <= decoded);
+    }
+
+    private static long displaySlot(long timestampNs, long phaseNs, long periodNs) {
+        return -Math.floorDiv(phaseNs - timestampNs, periodNs);
+    }
+
+    @Test
     public void phaseCorrectionDoesNotHoldFramesAfterAnIdleGap() {
         long period = 16_666_666L;
         HostFrameTimeline box = new HostFrameTimeline(60, PreferenceConfiguration.JITTER_BUFFER_LOW_LATENCY, true);

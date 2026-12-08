@@ -36,6 +36,7 @@ class HostFrameTimeline {
     private long offsetNs;
     private long lastPtsNs;
     private long lastRenderTimestampNs;
+    private long lastDisplaySlotNs;
 
     // The start of a stream, when its first frames arrive late (the first keyframe is large):
     // the buffer covers less of the transit times then, so those don't set it
@@ -95,6 +96,10 @@ class HostFrameTimeline {
     }
 
     long onFrameDecoded(long hostPtsNs, long nowNs, long cadencePeriodNs) {
+        return onFrameDecoded(hostPtsNs, nowNs, cadencePeriodNs, 0L);
+    }
+
+    long onFrameDecoded(long hostPtsNs, long nowNs, long cadencePeriodNs, long expectedPresentNs) {
         long ptsIntervalNs = hostPtsNs - lastPtsNs;
         if (count > 0 && (hostPtsNs < lastPtsNs - MAX_PTS_BACKSTEP_NS || hostPtsNs > lastPtsNs + MAX_PTS_GAP_NS)) {
             // The stream restarted
@@ -165,8 +170,31 @@ class HostFrameTimeline {
         }
 
         long renderTimestampNs = hostPtsNs + offsetNs + presentLatencyNs;
-        if (miBoxRecovery && cadencePeriodNs > 0 && !first && !warmingUp &&
+        if (miBoxRecovery && cadencePeriodNs > 0 && expectedPresentNs > 0 &&
+                expectedPresentNs - nowNs <= 4 * cadencePeriodNs &&
+                nowNs - expectedPresentNs <= 2 * cadencePeriodNs) {
+            long slotNs = nextDisplaySlot(renderTimestampNs, expectedPresentNs, cadencePeriodNs);
+            if (!first && !warmingUp && lastDisplaySlotNs != 0L &&
+                    Math.abs(ptsIntervalNs - cadencePeriodNs) < cadencePeriodNs / 2) {
+                // Project the last slot onto the current phase. The expected presentation
+                // time moves as Android delivers fresh VSYNC callbacks.
+                long nextSlotNs = nextDisplaySlot(lastDisplaySlotNs + cadencePeriodNs / 2,
+                        expectedPresentNs, cadencePeriodNs);
+                long candidateNs = nextSlotNs - cadencePeriodNs / 8;
+                long latestNs = hostPtsNs + scratch[0] + MIBOX_MAX_JITTER_MARGIN_NS + presentLatencyNs;
+                if (nextSlotNs != slotNs &&
+                        Math.abs(candidateNs - renderTimestampNs) <= cadencePeriodNs / 2 &&
+                        candidateNs - nowNs >= cadencePeriodNs / 2 && candidateNs <= latestNs) {
+                    // Give this frame its own refresh, leaving room for phase measurement
+                    // error. Keep the existing queue budget and avoid scheduling late output.
+                    renderTimestampNs = candidateNs;
+                    slotNs = nextSlotNs;
+                }
+            }
+            lastDisplaySlotNs = slotNs;
+        } else if (miBoxRecovery && cadencePeriodNs > 0 && !first && !warmingUp &&
                 Math.abs(ptsIntervalNs - cadencePeriodNs) <= cadencePeriodNs / 4) {
+            lastDisplaySlotNs = 0L;
             // A small shift around a VSYNC boundary may leave one slot empty and send two
             // buffers to the next slot. Preserve the previous phase when the frame is ready
             // with useful lead time and the correction stays inside the existing jitter cap.
@@ -176,8 +204,18 @@ class HostFrameTimeline {
                     nextTimestampNs - nowNs >= cadencePeriodNs / 2 && nextTimestampNs <= latestTimestampNs) {
                 renderTimestampNs = nextTimestampNs;
             }
+        } else {
+            lastDisplaySlotNs = 0L;
         }
         lastRenderTimestampNs = renderTimestampNs;
         return renderTimestampNs;
+    }
+
+    private static long nextDisplaySlot(long targetNs, long phaseNs, long periodNs) {
+        long remainderNs = (targetNs - phaseNs) % periodNs;
+        if (remainderNs == 0L) {
+            return targetNs;
+        }
+        return targetNs - remainderNs + (remainderNs > 0L ? periodNs : 0L);
     }
 }
