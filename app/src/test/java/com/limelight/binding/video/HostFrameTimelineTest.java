@@ -86,4 +86,51 @@ public class HostFrameTimelineTest {
         pts += 3_000 * MS;
         assertEquals(pts + 70 * MS + period, box.onFrameDecoded(pts, pts + 70 * MS));
     }
+
+    @Test
+    public void smallHostTimestampOscillationsDoNotAlternateDisplaySlots() {
+        long period = 16_666_666L;
+        HostFrameTimeline box = new HostFrameTimeline(60, PreferenceConfiguration.JITTER_BUFFER_LOW_LATENCY, true);
+        long previous = 0;
+        for (int i = 0; i < 240; i++) {
+            long pts = 10_000 * MS + i * period + (i % 2 == 0 ? MS : -MS);
+            long timestamp = box.onFrameDecoded(pts, pts + 10 * MS, period);
+            assertTrue(timestamp <= pts + 20 * MS + period);
+            if (i > 65) {
+                assertEquals(period, timestamp - previous);
+            }
+            previous = timestamp;
+        }
+    }
+
+    @Test
+    public void phaseCorrectionDoesNotHoldFramesAfterAnIdleGap() {
+        long period = 16_666_666L;
+        HostFrameTimeline box = new HostFrameTimeline(60, PreferenceConfiguration.JITTER_BUFFER_LOW_LATENCY, true);
+        long pts = 10_000 * MS;
+        for (int i = 0; i < 90; i++) {
+            box.onFrameDecoded(pts, pts + 10 * MS, period);
+            pts += period;
+        }
+        pts += 250 * MS;
+        assertEquals(pts + 10 * MS + period, box.onFrameDecoded(pts, pts + 10 * MS, period));
+    }
+
+    @Test
+    public void lateFrameFallsBackToNormalSchedulingWhenThereIsTooLittleLead() {
+        long period = 16_666_666L;
+        HostFrameTimeline box = new HostFrameTimeline(60, PreferenceConfiguration.JITTER_BUFFER_LOW_LATENCY, true);
+        long pts = 10_000 * MS;
+        for (int i = 0; i < 90; i++) {
+            box.onFrameDecoded(pts, pts + 10 * MS, period);
+            pts += period;
+        }
+        long decoded = pts + 20 * MS;
+        for (int i = 0; i < 3; i++) {
+            box.onFrameDecoded(pts, decoded, period);
+            pts += period;
+            decoded += period;
+        }
+        assertEquals(pts + 20 * MS + period, box.onFrameDecoded(pts, decoded, period));
+    }
 }

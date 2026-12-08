@@ -12,6 +12,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+- At 1080p60 and other matching 60 Hz modes, Mi Box direct rendering keeps consecutive
+  frame timestamps one display period apart when a small correction fits the jitter budget.
 - The OpenGL ES test build starts Android TV with direct rendering, Mi Box 60 Hz pacing,
   relative mouse input at 100% and detailed statistics. Its direct Mi Box scheduler
   limits the jitter margin to 10 ms above the fastest transit in the current window.

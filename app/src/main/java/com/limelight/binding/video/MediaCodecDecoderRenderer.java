@@ -1432,6 +1432,10 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         if (!(displayRefreshRateHz > 1f)) {
             displayRefreshRateHz = 60f;
         }
+        // Restrict 1:1 correction to Mi Box sessions whose reported mode is close to 60 Hz.
+        final long directCadencePeriodNs = prefs.framePacing == PreferenceConfiguration.FRAME_PACING_MIBOX_60HZ &&
+                refreshRate == 60 && Math.abs(displayRefreshRateHz - refreshRate) < 1f
+                ? (long) (1_000_000_000d / displayRefreshRateHz) : 0L;
         final AdpfHelper adpf = new AdpfHelper(context, AdpfHelper.DEFAULT_CPU_TARGET_NS);
         adpfHelper = adpf;
 
@@ -1489,7 +1493,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                                 // Show each frame at its host timestamp plus a constant delay.
                                 // SurfaceFlinger holds a frame until then and skips any that a
                                 // newer frame has replaced by the time it's due.
-                                long renderTimeNs = hostFrameTimeline.onFrameDecoded(presentationTimeUs * 1000, System.nanoTime());
+                                long renderTimeNs = hostFrameTimeline.onFrameDecoded(
+                                        presentationTimeUs * 1000, System.nanoTime(), directCadencePeriodNs);
                                 videoDecoder.releaseOutputBuffer(lastIndex, renderTimeNs);
                                 pacingStats.recordPresent(System.nanoTime(), presentationTimeUs, prefs.fps);
                                 activeWindowVideoStats.totalFramesRendered++;

@@ -22,6 +22,7 @@ class HostFrameTimeline {
     private static final long MAX_PTS_GAP_NS = 5_000_000_000L;
     private static final int CAPACITY = 1024;
     private static final long MIBOX_MAX_JITTER_MARGIN_NS = 10_000_000L;
+    private static final long MIBOX_MAX_PHASE_CORRECTION_NS = 4_000_000L;
 
     // Ring buffer of recent samples
     private final long[] arrivalNs = new long[CAPACITY];
@@ -34,6 +35,7 @@ class HostFrameTimeline {
     private long previousArrivalNs;
     private long offsetNs;
     private long lastPtsNs;
+    private long lastRenderTimestampNs;
 
     // The start of a stream, when its first frames arrive late (the first keyframe is large):
     // the buffer covers less of the transit times then, so those don't set it
@@ -89,6 +91,11 @@ class HostFrameTimeline {
      * for MediaCodec.releaseOutputBuffer(index, renderTimestampNs).
      */
     long onFrameDecoded(long hostPtsNs, long nowNs) {
+        return onFrameDecoded(hostPtsNs, nowNs, 0L);
+    }
+
+    long onFrameDecoded(long hostPtsNs, long nowNs, long cadencePeriodNs) {
+        long ptsIntervalNs = hostPtsNs - lastPtsNs;
         if (count > 0 && (hostPtsNs < lastPtsNs - MAX_PTS_BACKSTEP_NS || hostPtsNs > lastPtsNs + MAX_PTS_GAP_NS)) {
             // The stream restarted
             count = 0;
@@ -157,6 +164,20 @@ class HostFrameTimeline {
             warmedUp = true;
         }
 
-        return hostPtsNs + offsetNs + presentLatencyNs;
+        long renderTimestampNs = hostPtsNs + offsetNs + presentLatencyNs;
+        if (miBoxRecovery && cadencePeriodNs > 0 && !first && !warmingUp &&
+                Math.abs(ptsIntervalNs - cadencePeriodNs) <= cadencePeriodNs / 4) {
+            // A small shift around a VSYNC boundary may leave one slot empty and send two
+            // buffers to the next slot. Preserve the previous phase when the frame is ready
+            // with useful lead time and the correction stays inside the existing jitter cap.
+            long nextTimestampNs = lastRenderTimestampNs + cadencePeriodNs;
+            long latestTimestampNs = hostPtsNs + scratch[0] + MIBOX_MAX_JITTER_MARGIN_NS + presentLatencyNs;
+            if (Math.abs(nextTimestampNs - renderTimestampNs) <= MIBOX_MAX_PHASE_CORRECTION_NS &&
+                    nextTimestampNs - nowNs >= cadencePeriodNs / 2 && nextTimestampNs <= latestTimestampNs) {
+                renderTimestampNs = nextTimestampNs;
+            }
+        }
+        lastRenderTimestampNs = renderTimestampNs;
+        return renderTimestampNs;
     }
 }
