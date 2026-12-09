@@ -12,6 +12,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- Document the Windows graphics telemetry trigger that caused periodic Azure stream stutters, with a reversible PowerShell script and measured results.
+
 ### Changed
 
 - A página do projeto ganhou uma galeria da interface em português, fotos dos fabricantes, especificações do perfil 1080p60 e um guia para escolher entre os APKs Box, universal e de restauração.

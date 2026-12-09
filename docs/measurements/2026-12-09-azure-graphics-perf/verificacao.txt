@@ -1,0 +1,13 @@
+Intervention: 06:00:32.963000 Last: 06:03:45.127335
+Cycle -2 05:52:22.261589 paired=237 maxFinish=78.109 ms frame=49876
+Cycle -1 05:55:08.995689 paired=237 maxFinish=81.632 ms frame=59876
+Cycle +0 05:57:55.729789 paired=237 maxFinish=75.333 ms frame=69876
+Cycle +1 06:00:42.463889 paired=239 maxFinish=31.635 ms frame=79857
+Cycle +2 06:03:29.197989 paired=240 maxFinish=17.584 ms frame=89793
+After correction: 11530 adjacent frames; 0 gaps >=50ms
+06:01:22.226948 82265 33.012
+06:03:15.959701 89089 32.795
+06:01:07.558382 81385 32.041
+06:02:19.708339 85714 31.843
+06:00:42.091834 79857 31.635
+Recorded slow batches: 0

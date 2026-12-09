@@ -2,6 +2,8 @@
 
 ## Ponto de partida para continuar o trabalho
 
+A [correção do corte periódico na Azure](measurements/2026-12-09-azure-graphics-perf/README.md) registra a causa, o teste em 1080p60 a 80 Mb/s e os comandos para reaplicar ou reverter o ajuste do host.
+
 A branch `main` no GitHub contém a revisão publicada. Para reproduzir a versão 326, use a tag `v0.4.0`, incluindo os submódulos. Na Box com a v325, a atualização correspondente é `MiWire-Box-v326-armeabi-v7a.apk`. A seção 18 reúne as correções, os testes e as assinaturas.
 
 ## Histórico da edição local MiWire Box
