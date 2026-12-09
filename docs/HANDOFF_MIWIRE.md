@@ -655,3 +655,12 @@ Para reproduzir essa edição, use o script Gradle em
 e a tarefa `:app:assembleNonRootRelease`. A compilação padrão do projeto gera
 outro pacote. Distribua o APK verificado ou assine a compilação com o mesmo
 certificado da 333. Um ambiente novo gera uma chave de depuração diferente.
+
+[Baixar o APK 335 para a Mi Box (ARMv7)](../release/box-gles-vsync/MiWire-Box-GLES-335-ARMv7.apk).
+O SHA-256 do arquivo é `9b78990c038e9bb7c0b3c0b5120f5290206cd8c765777aa99d984926e8b40208`.
+O pacote, o certificado e a declaração de acessibilidade foram comparados
+diretamente com os APKs 333 e 333-R1. As duas bibliotecas nativas são idênticas
+às da 333-R1. No app e no módulo USB, 1.214 testes passaram e sete foram
+pulados, incluindo na contagem de aprovados a instalação limpa simulada e a
+migração das preferências da 333. A atualização física com o serviço ativo
+e os tempos de apresentação em jogo ainda precisam ser confirmados na Box.
