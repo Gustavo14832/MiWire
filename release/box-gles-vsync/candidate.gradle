@@ -3,10 +3,13 @@ beforeProject { project ->
     if (project.path == ':app') {
         project.plugins.withId('com.android.application') {
             project.androidComponents.finalizeDsl { android ->
-                android.defaultConfig.versionCode = 332
+                android.defaultConfig.versionCode = 335
                 def candidate = android.buildTypes.getByName('release')
                 candidate.applicationIdSuffix = '.teste.gles'
-                candidate.versionNameSuffix = '-box-gles-vsync'
+                candidate.versionNameSuffix = '-box-gles-335'
+                candidate.buildConfigField 'boolean', 'DIRECT_BOX_PROFILE', 'true'
+                // The JVM suite uses the debug build type. Exercise the same Box profile there.
+                android.buildTypes.getByName('debug').buildConfigField 'boolean', 'DIRECT_BOX_PROFILE', 'true'
                 candidate.resValue 'string', 'app_label', 'MiWire Box GLES'
                 candidate.signingConfig = android.signingConfigs.getByName('debug')
             }

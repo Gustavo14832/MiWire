@@ -29,6 +29,7 @@ android {
         // MiWire version. Carries on above v0.3.0 (321) so all com.miwire builds upgrade cleanly in place.
         versionName "0.4.0"
         versionCode = 326
+        buildConfigField "boolean", "DIRECT_BOX_PROFILE", "false"
         if (boxLocal) {
             ndk.abiFilters.add('armeabi-v7a')
         }

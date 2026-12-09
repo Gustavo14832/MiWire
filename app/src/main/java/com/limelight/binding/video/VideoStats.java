@@ -1,7 +1,5 @@
 package com.limelight.binding.video;
 
-import android.os.SystemClock;
-
 class VideoStats {
 
     long decoderTimeMs;
@@ -16,7 +14,7 @@ class VideoStats {
     int framesPartial;
     char minHostProcessingLatency;
     char maxHostProcessingLatency;
-    int totalHostProcessingLatency;
+    long totalHostProcessingLatency;
     int framesWithHostProcessingLatency;
     long measurementStartTimestamp;
 
@@ -90,8 +88,12 @@ class VideoStats {
         this.measurementStartTimestamp = 0;
     }
 
-    VideoStatsFps getFps() {
-        float elapsed = (SystemClock.uptimeMillis() - this.measurementStartTimestamp) / (float) 1000;
+    float framePercentage(int frameCount) {
+        return totalFrames > 0 ? frameCount * 100f / totalFrames : 0f;
+    }
+
+    VideoStatsFps getFps(long windowEndMs) {
+        float elapsed = (windowEndMs - this.measurementStartTimestamp) / (float) 1000;
 
         VideoStatsFps fps = new VideoStatsFps();
         if (elapsed > 0) {

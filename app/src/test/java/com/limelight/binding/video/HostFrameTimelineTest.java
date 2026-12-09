@@ -10,6 +10,24 @@ public class HostFrameTimelineTest {
     private static final long MS = 1_000_000L;
 
     @Test
+    public void rollingWindowEvictsOldMinimaAtCapacityAndAfterIdle() {
+        HostFrameTimeline timeline = new HostFrameTimeline(60, PreferenceConfiguration.JITTER_BUFFER_SMOOTH, true);
+        long period = 16_666_666L;
+        long pts = 100 * MS;
+        timeline.onFrameDecoded(pts, pts);
+        // The floor limits the jitter budget to 10 ms until its sample leaves the ring.
+        for (int i = 1; i < 1024; i++) {
+            pts += period;
+            assertEquals(pts + period + 10 * MS, timeline.onFrameDecoded(pts, pts + 20 * MS));
+        }
+        pts += period;
+        assertEquals(pts + period + 20 * MS, timeline.onFrameDecoded(pts, pts + 20 * MS));
+        // A local stall longer than the smooth preset's window expires every old sample.
+        pts += period;
+        assertEquals(pts + period + 31_000 * MS, timeline.onFrameDecoded(pts, pts + 31_000 * MS));
+    }
+
+    @Test
     public void ignoresBothSlowSamplesWhenWarmupEnds() {
         HostFrameTimeline timeline = new HostFrameTimeline(60,
                 PreferenceConfiguration.JITTER_BUFFER_LOW_LATENCY, true);

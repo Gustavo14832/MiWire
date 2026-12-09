@@ -631,3 +631,27 @@ A versão experimental 332 é o ponto de retomada. Ela usa o perfil **Mi Box S G
 O mantenedor gostou da v332 e relatou **17,0 ms** como o menor **p99 de Superfície** observado na Mi Box. A meta pendente é manter o p50, o p95 e o p99 de Superfície próximos de **16,7 ms** durante as cenas com movimento. A investigação foi pausada a pedido do mantenedor.
 
 Em um teste anterior cruzado pelo horário, o Overwatch apresentou 60,0 FPS enquanto o histórico do Vibepollo registrou 51,48 FPS enviados no mesmo trecho. Ao retomar, compare os horários dos cortes com **Superfície**, **Maior intervalo na entrada** e a taxa enviada pelo host para localizar a perda do ciclo de apresentação.
+
+## 21. Atualização da Mi Box para a versão 335
+
+A edição 335 continua a saída direta da 333-R1. O APK ARMv7 usa o pacote
+`com.miwire.teste.gles`, código 335 e a mesma identidade de assinatura local da
+333. O perfil é aplicado na primeira abertura da 335 em Android TV ou Amlogic.
+Ele seleciona HEVC, 1920×1080, 60 FPS, 80 Mb/s, superfície sem esticar,
+cadência Mi Box 60 Hz e mouse relativo a 100%. Uma taxa já salva acima de
+80 Mb/s é mantida. As escolhas feitas depois dessa abertura são respeitadas.
+Perfis personalizados por jogo continuam tendo prioridade sobre o global.
+
+Para atualizar a 333 ou a 333-R1, escolha **Atualizar** ao abrir o APK. Com ADB,
+o equivalente é `adb install -r MiWire-Box-GLES-335-ARMv7.apk`. A autorização
+existente pertence ao componente
+`com.miwire.teste.gles/com.limelight.KeyboardAccessibilityService`. O Android
+reconecta o serviço depois de substituir o aplicativo. Uma instalação limpa
+exige habilitação nas configurações de acessibilidade. Na Box, o teste funcional
+é usar Alt+Tab e Alt+Esc na mesma sessão e conferir os demais serviços habilitados.
+
+Para reproduzir essa edição, use o script Gradle em
+`release/box-gles-vsync/candidate.gradle`, o parâmetro `-PmiwireBoxLocal=true`
+e a tarefa `:app:assembleNonRootRelease`. A compilação padrão do projeto gera
+outro pacote. Distribua o APK verificado ou assine a compilação com o mesmo
+certificado da 333. Um ambiente novo gera uma chave de depuração diferente.

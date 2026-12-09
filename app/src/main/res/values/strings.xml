@@ -105,8 +105,10 @@
     <string name="slow_connection_msg">Slow connection to PC\nReduce your bitrate</string>
     <string name="poor_connection_msg">Poor connection to PC</string>
     <string name="perf_overlay_streamdetails">└ %1$s @ %2$.2f FPS</string>
+    <string name="perf_overlay_direct_output">Direct output · surface %1$dx%2$d · display mode %3$dx%4$d</string>
     <string name="perf_overlay_decoder">%1$s</string>
     <string name="perf_overlay_fps">FPS in/render: %1$.2f/%2$.2f FPS (%3$+.1f%%)</string>
+    <string name="perf_overlay_direct_fps">FPS received / sent to surface: %1$.2f / %2$.2f (%3$+.1f%%)</string>
     <string name="perf_overlay_hostprocessinglatency">Host latency min/max/avg: %1$.1f/%2$.1f/%3$.1f ms</string>
     <string name="perf_overlay_netdrops">Frames dropped: %1$.2f%%</string>
     <string name="perf_overlay_netdrops_partial">Frames dropped: %1$.2f%% (partial %2$.2f%%)</string>
@@ -422,7 +424,7 @@
     <string name="vulkan_sharpening_balanced">Balanced (CAS)</string>
     <string name="vulkan_sharpening_crisp">Crisp (CAS+)</string>
     <string name="title_vulkan_sharpening">Image sharpening (Vulkan RCAS)</string>
-    <string name="summary_vulkan_sharpening">Restores fine detail softened by video compression without ringing artifacts (Vulkan renderer only)</string>
+    <string name="summary_vulkan_sharpening">Enhances the contrast of fine lines and edges (Vulkan renderer only)</string>
 
     <string name="title_frame_pacing">Video frame pacing</string>
     <string name="summary_frame_pacing">Specify how to balance video latency and smoothness</string>
@@ -979,11 +981,11 @@
     <string name="cg_a11y_auto_resume">Turn auto-resume on or off</string>
 
     <string name="title_keyboard_accessibility">Physical keyboard service (Accessibility)</string>
-    <string name="summary_keyboard_accessibility_on">Active — Alt+Tab, Windows key and system shortcuts are sent to the PC.</string>
-    <string name="summary_keyboard_accessibility_off">Inactive — tap for setup steps. Android TV blocks auto-enabling on install; once enabled once, updates keep it active.</string>
+    <string name="summary_keyboard_accessibility_on">Enabled for physical keyboard shortcuts during streaming.</string>
+    <string name="summary_keyboard_accessibility_off">Open Android Accessibility settings to enable the physical keyboard service.</string>
     <string name="keyboard_accessibility_dialog_title">Physical keyboard service</string>
-    <string name="keyboard_accessibility_dialog_message_on">MiWire Physical keyboard accessibility service is active.\n\nAlt+Tab, the Windows key and system shortcuts reach your PC while streaming, and future in-place MiWire updates will keep it enabled.</string>
-    <string name="keyboard_accessibility_dialog_message_off">Android TV does not allow any user-installed APK to pre-enable Accessibility automatically on install.\n\n1. Enable \"MiWire Physical keyboard\" once in Android Accessibility settings.\n2. On Android TV 14, if \"Restricted settings\" appears, allow restricted settings in App info or run via ADB:\n\nadb shell appops set com.miwire ACCESS_RESTRICTED_SETTINGS allow\nadb shell settings put secure enabled_accessibility_services com.miwire/com.limelight.KeyboardAccessibilityService\n\nOnce enabled once, all future in-place MiWire updates keep it active.</string>
+    <string name="keyboard_accessibility_dialog_message_on">Android has enabled the physical keyboard service. While you stream, it forwards keyboard shortcuts to your PC.</string>
+    <string name="keyboard_accessibility_dialog_message_off">In Android Accessibility settings, select the MiWire physical keyboard service and enable it. If Android TV shows Restricted settings, open the app info for this installed copy of MiWire and allow restricted settings first.</string>
     <string name="keyboard_accessibility_open">Open Accessibility</string>
     <string name="keyboard_accessibility_no_settings">Open Android Settings → Accessibility and enable MiWire Physical keyboard.</string>
 

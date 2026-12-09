@@ -110,6 +110,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     private static final int EXCEPTION_REPORT_DELAY_MS = 3000;
 
     private VideoStats activeWindowVideoStats;
+    // Output and input run on different threads. Only the input thread rotates stats windows.
+    private final AtomicInteger directFramesReleased = new AtomicInteger();
     private VideoStats lastWindowVideoStats;
     private VideoStats globalVideoStats;
 
@@ -243,6 +245,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     private final AtomicLong pendingReleaseWorkNs = new AtomicLong();
     private long inputBufferWaitNs;
     private volatile PacingStats surfacePacingStats;
+    private volatile String directOutputGeometry;
     private final PacingStats pacingStats = new PacingStats();
 
     // Vulkan renderer, when selected and it started on this device
@@ -664,6 +667,13 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         return this.videoFormat;
     }
 
+    public void setDirectOutputGeometry(int surfaceWidth, int surfaceHeight, int screenWidth, int screenHeight) {
+        if (surfaceWidth > 0 && surfaceHeight > 0) {
+            directOutputGeometry = context.getString(R.string.perf_overlay_direct_output,
+                    surfaceWidth, surfaceHeight, screenWidth, screenHeight);
+        }
+    }
+
     private MediaFormat createBaseMediaFormat(String mimeType) {
         MediaFormat videoFormat = MediaFormat.createVideoFormat(mimeType, initialWidth, initialHeight);
 
@@ -1077,6 +1087,10 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         return 0;
     }
 
+    static boolean choreographerUsesCodec(boolean threadStarted, int framePacing) {
+        return threadStarted && framePacing == PreferenceConfiguration.FRAME_PACING_BALANCED;
+    }
+
     // All threads that interact with the MediaCodec instance must call this function regularly!
     private boolean doCodecRecoveryIfRequired(int quiescenceFlag) {
         // NB: We cannot check 'stopping' here because we could end up bailing in a partially
@@ -1088,8 +1102,11 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
         // We need some sort of recovery, so quiesce all threads before starting that
         synchronized (codecRecoveryMonitor) {
-            if (choreographerHandlerThread == null) {
-                // If we have no choreographer thread, we can just mark that as quiesced right now.
+            if (codecRecoveryType.get() == CR_RECOVERY_TYPE_NONE) {
+                return false;
+            }
+            if (!choreographerUsesCodec(choreographerHandlerThread != null, prefs.framePacing)) {
+                // The direct Mi Box VSYNC sampler only reads display timing.
                 codecRecoveryThreadQuiescedFlags |= CR_FLAG_CHOREOGRAPHER;
             }
 
@@ -1398,7 +1415,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                     videoDecoder.releaseOutputBuffer(nextOutputBuffer, frameTimeNanos);
 
                     lastRenderedFrameTimeNanos = frameTimeNanos;
-                    activeWindowVideoStats.totalFramesRendered++;
+                    directFramesReleased.incrementAndGet();
                     pacingStats.recordPresent(frameTimeNanos);
                     if (adpf != null) {
                         pendingReleaseWorkNs.addAndGet(Math.max(0L, System.nanoTime() - releaseStartNs));
@@ -1553,7 +1570,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                                         directCadencePeriodNs, directDisplayTiming);
                                 videoDecoder.releaseOutputBuffer(lastIndex, renderTimeNs);
                                 pacingStats.recordPresent(System.nanoTime(), presentationTimeUs, prefs.fps);
-                                activeWindowVideoStats.totalFramesRendered++;
+                                directFramesReleased.incrementAndGet();
                             }
                             // Render the latest frame now if frame pacing isn't in balanced mode
                             else if (prefs.framePacing != PreferenceConfiguration.FRAME_PACING_BALANCED) {
@@ -1608,7 +1625,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                                 }
 
                                 pacingStats.recordPresent(System.nanoTime(), presentationTimeUs, prefs.fps);
-                                activeWindowVideoStats.totalFramesRendered++;
+                                directFramesReleased.incrementAndGet();
                             }
                             else {
                                 // For balanced frame pacing case, the Choreographer callback will handle rendering.
@@ -2042,13 +2059,16 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         lastFrameNumber = frameNumber;
 
         // Flip stats windows roughly every second
-        if (SystemClock.uptimeMillis() >= activeWindowVideoStats.measurementStartTimestamp + 1000) {
+        long windowEndMs = SystemClock.uptimeMillis();
+        if (windowEndMs >= activeWindowVideoStats.measurementStartTimestamp + 1000) {
             FrameArrivalTiming.Gap longestArrivalGap = frameArrivalTiming.takeLongest();
             if (vulkanRenderer != null) {
                 activeWindowVideoStats.totalFramesRendered += vulkanRenderer.takePresentedFrames();
                 if (pyrowave) {
                     addPyrowaveDecodeTime(vulkanRenderer.takeDecodedNs());
                 }
+            } else {
+                activeWindowVideoStats.totalFramesRendered = directFramesReleased.getAndSet(0);
             }
 
             if (!pyrowave) {
@@ -2069,7 +2089,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                 VideoStats lastTwo = new VideoStats();
                 lastTwo.add(lastWindowVideoStats);
                 lastTwo.add(activeWindowVideoStats);
-                VideoStatsFps fps = lastTwo.getFps();
+                VideoStatsFps fps = lastTwo.getFps(windowEndMs);
                 String decoder;
 
                 if ((videoFormat & MoonBridge.VIDEO_FORMAT_MASK_H264) != 0) {
@@ -2102,7 +2122,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                 float realtimeNetData = networkRate.update(TrafficStatsHelper.getPackageRxBytes(uid),
                         TrafficStatsHelper.getPackageTxBytes(uid), SystemClock.elapsedRealtime());
 
-                float droppedPercent = (float)lastTwo.framesLost / lastTwo.totalFrames * 100;
+                float droppedPercent = lastTwo.framePercentage(lastTwo.framesLost);
 
                 if (prefs.enablePerfOverlay && prefs.enablePerfOverlayLite) {
                     // Artemide's Lite mode: one line of data rate, ping, decode time, dropped frames and FPS
@@ -2135,7 +2155,12 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                     }
                     sb.append('\n');
                     sb.append(context.getString(R.string.perf_overlay_streamdetails, initialWidth + "x" + initialHeight, fps.totalFps)).append('\n');
-                    sb.append(context.getString(R.string.perf_overlay_fps, fps.receivedFps, fps.renderedFps, smoothedFpsVariance));
+                    String outputGeometry = directOutputGeometry;
+                    if (vulkan == null && !pyrowave && outputGeometry != null) {
+                        sb.append(outputGeometry).append('\n');
+                    }
+                    int fpsLabel = vulkan == null ? R.string.perf_overlay_direct_fps : R.string.perf_overlay_fps;
+                    sb.append(context.getString(fpsLabel, fps.receivedFps, fps.renderedFps, smoothedFpsVariance));
                     float low = onePercentLowFps(frameIntervalsNs, frameIntervalCount);
                     if (low > 0) {
                         sb.append(context.getString(R.string.perf_overlay_one_percent_low, low));
@@ -2152,7 +2177,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                         // Only PyroWave delivers frames with gaps in them
                         sb.append(context.getString(R.string.perf_overlay_netdrops_partial,
                                 droppedPercent,
-                                (float)lastTwo.framesPartial / lastTwo.totalFrames * 100)).append('\n');
+                                lastTwo.framePercentage(lastTwo.framesPartial))).append('\n');
                     }
                     else {
                         sb.append(context.getString(R.string.perf_overlay_netdrops, droppedPercent)).append('\n');
@@ -2231,7 +2256,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             globalVideoStats.add(activeWindowVideoStats);
             lastWindowVideoStats.copy(activeWindowVideoStats);
             activeWindowVideoStats.clear();
-            activeWindowVideoStats.measurementStartTimestamp = SystemClock.uptimeMillis();
+            activeWindowVideoStats.measurementStartTimestamp = windowEndMs;
         }
 
         if (pyrowave) {

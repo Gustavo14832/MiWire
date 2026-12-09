@@ -38,7 +38,8 @@ class HostFrameTimeline {
     // Ring buffer of recent samples
     private final long[] arrivalNs = new long[CAPACITY];
     private final long[] transitNs = new long[CAPACITY];
-    private final long[] scratch = new long[CAPACITY];
+    // Same live samples in ascending order, for the minimum and the selected percentile.
+    private final long[] sortedTransitNs = new long[CAPACITY];
     private int head;
     private int count;
 
@@ -124,24 +125,26 @@ class HostFrameTimeline {
             warmedUp = false;
         }
         boolean warmingUp = nowNs - startNs < WARMUP_NS;
-        int tail = (head + count) % CAPACITY;
-        arrivalNs[tail] = nowNs;
-        transitNs[tail] = nowNs - hostPtsNs;
-        if (count < CAPACITY) {
-            count++;
+        long cutoffNs = nowNs - windowNs;
+        // A long idle period expires the whole window. Skip removing its entries individually.
+        if (count > 0 && arrivalNs[(head + count - 1) % CAPACITY] < cutoffNs) {
+            count = 0;
         }
-        else {
-            head = (head + 1) % CAPACITY;
-        }
-        while (count > 1 && arrivalNs[head] < nowNs - windowNs) {
+        while (count > 0 && (count == CAPACITY || arrivalNs[head] < cutoffNs)) {
+            int removed = Arrays.binarySearch(sortedTransitNs, 0, count, transitNs[head]);
+            System.arraycopy(sortedTransitNs, removed + 1, sortedTransitNs, removed, count - removed - 1);
             head = (head + 1) % CAPACITY;
             count--;
         }
-
-        for (int i = 0; i < count; i++) {
-            scratch[i] = transitNs[(head + i) % CAPACITY];
-        }
-        Arrays.sort(scratch, 0, count);
+        long transit = nowNs - hostPtsNs;
+        int tail = (head + count) % CAPACITY;
+        arrivalNs[tail] = nowNs;
+        transitNs[tail] = transit;
+        int found = Arrays.binarySearch(sortedTransitNs, 0, count, transit);
+        int insert = found >= 0 ? found : -(found + 1);
+        System.arraycopy(sortedTransitNs, insert, sortedTransitNs, insert + 1, count - insert);
+        sortedTransitNs[insert] = transit;
+        count++;
         // Once there are enough samples for a percentile, leave out at least the two slowest:
         // with few samples, the percentile is otherwise just the slowest frame
         int index = count - 1;
@@ -152,7 +155,7 @@ class HostFrameTimeline {
             }
             index = Math.min(count - 3, (int) Math.ceil(effectiveCoverage * (count - 1)));
         }
-        long target = scratch[index];
+        long target = sortedTransitNs[index];
 
         // Take more delay right away when frames start arriving later, and give it back slowly
         if (first || target > offsetNs) {
@@ -173,7 +176,7 @@ class HostFrameTimeline {
         if (miBoxRecovery) {
             // The fastest transit in this window includes the clock offset between devices.
             // Bound only the extra jitter margin, including any excess left over from a burst.
-            offsetNs = Math.min(offsetNs, scratch[0] + MIBOX_MAX_JITTER_MARGIN_NS);
+            offsetNs = Math.min(offsetNs, sortedTransitNs[0] + MIBOX_MAX_JITTER_MARGIN_NS);
         }
         previousArrivalNs = nowNs;
         if (!warmingUp) {
@@ -193,7 +196,7 @@ class HostFrameTimeline {
                 long nextSlotNs = nextDisplaySlot(lastDisplaySlotNs + cadencePeriodNs / 2,
                         expectedPresentNs, cadencePeriodNs);
                 long candidateNs = nextSlotNs - cadencePeriodNs / 8;
-                long latestNs = hostPtsNs + scratch[0] + MIBOX_MAX_JITTER_MARGIN_NS + presentLatencyNs;
+                long latestNs = hostPtsNs + sortedTransitNs[0] + MIBOX_MAX_JITTER_MARGIN_NS + presentLatencyNs;
                 boolean canRecoverSlot = Math.abs(candidateNs - renderTimestampNs) <= cadencePeriodNs / 2 &&
                         candidateNs - nowNs >= cadencePeriodNs / 2;
                 long deadlineLeadNs = expectedPresentNs - displayTiming.deadlineNs;
@@ -222,7 +225,7 @@ class HostFrameTimeline {
             // buffers to the next slot. Preserve the previous phase when the frame is ready
             // with useful lead time and the correction stays inside the existing jitter cap.
             long nextTimestampNs = lastRenderTimestampNs + cadencePeriodNs;
-            long latestTimestampNs = hostPtsNs + scratch[0] + MIBOX_MAX_JITTER_MARGIN_NS + presentLatencyNs;
+            long latestTimestampNs = hostPtsNs + sortedTransitNs[0] + MIBOX_MAX_JITTER_MARGIN_NS + presentLatencyNs;
             if (Math.abs(nextTimestampNs - renderTimestampNs) <= MIBOX_MAX_PHASE_CORRECTION_NS &&
                     nextTimestampNs - nowNs >= cadencePeriodNs / 2 && nextTimestampNs <= latestTimestampNs) {
                 renderTimestampNs = nextTimestampNs;

@@ -7,6 +7,7 @@ import android.os.Build;
 import android.preference.PreferenceManager;
 import android.view.Display;
 
+import com.limelight.BuildConfig;
 import com.limelight.binding.audio.AndroidAudioRenderer;
 import com.limelight.binding.audio.VbanSender;
 import com.limelight.binding.input.dualsense.TriggerPreset;
@@ -161,6 +162,8 @@ public class PreferenceConfiguration {
 
     static final String DEFAULT_RESOLUTION = "1280x720";
     static final String DEFAULT_FPS = "60";
+    private static final int DIRECT_BOX_BITRATE_KBPS = 80_000;
+    private static final String DIRECT_BOX_PROFILE_APPLIED = "direct_box_1080p60_profile_v1";
     private static final boolean DEFAULT_ENABLE_ULTRA_LOW_LATENCY = false;
     private static final boolean DEFAULT_STRETCH = true;
     private static final boolean DEFAULT_SOPS = true;
@@ -454,12 +457,33 @@ public class PreferenceConfiguration {
         }
     }
 
-    private static int getWidthFromResolutionString(String resString) {
-        return Integer.parseInt(resString.split("x")[0]);
+    private static int positiveInt(String text, int fallback) {
+        try {
+            int parsed = Integer.parseInt(text);
+            return parsed > 0 ? parsed : fallback;
+        } catch (NumberFormatException ignored) {
+            return fallback;
+        }
     }
 
-    private static int getHeightFromResolutionString(String resString) {
-        return Integer.parseInt(resString.split("x")[1]);
+    static int[] parseDimensions(String text, int fallbackWidth, int fallbackHeight) {
+        int separator = text == null ? -1 : text.indexOf('x');
+        if (separator > 0) {
+            int width = positiveInt(text.substring(0, separator), 0);
+            int height = positiveInt(text.substring(separator + 1), 0);
+            if (width > 0 && height > 0) return new int[] {width, height};
+        }
+        return new int[] {fallbackWidth, fallbackHeight};
+    }
+
+    public static double parseManualRefreshRate(String value) {
+        if (value == null || value.trim().isEmpty()) return 0;
+        try {
+            double hz = Double.parseDouble(value.trim().replace(',', '.'));
+            return hz > 0 && hz <= Integer.MAX_VALUE / 1_000_000.0 ? hz : 0;
+        } catch (NumberFormatException ignored) {
+            return 0;
+        }
     }
 
     private static String getResolutionString(int width, int height) {
@@ -481,9 +505,8 @@ public class PreferenceConfiguration {
     }
 
     public static int getDefaultBitrate(String resString, String fpsString) {
-        int width = getWidthFromResolutionString(resString);
-        int height = getHeightFromResolutionString(resString);
-        int fps = Integer.parseInt(fpsString);
+        int[] dimensions = parseDimensions(resString, 1280, 720);
+        int fps = positiveInt(fpsString, 60);
 
         // This logic is shamelessly stolen from Moonlight Qt:
         // https://github.com/moonlight-stream/moonlight-qt/blob/master/app/settings/streamingpreferences.cpp
@@ -515,7 +538,7 @@ public class PreferenceConfiguration {
 
         // Calculate the resolution factor by linear interpolation of the resolution table
         float resolutionFactor;
-        int pixels = width * height;
+        long pixels = (long) dimensions[0] * dimensions[1];
         for (int i = 0; ; i++) {
             if (pixels == pixelVals[i]) {
                 // We can bail immediately for exact matches
@@ -540,7 +563,7 @@ public class PreferenceConfiguration {
             }
         }
 
-        return (int)Math.round(resolutionFactor * frameRateFactor) * 1000;
+        return Math.max(1, (int)Math.round(resolutionFactor * frameRateFactor)) * 1000;
     }
 
     public static boolean getDefaultSmallMode(Context context) {
@@ -549,9 +572,17 @@ public class PreferenceConfiguration {
 
     public static int getDefaultBitrate(Context context) {
         SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
-        return getDefaultBitrate(
+        return getDefaultBitrate(context,
                 prefs.getString(RESOLUTION_PREF_STRING, DEFAULT_RESOLUTION),
                 prefs.getString(FPS_PREF_STRING, DEFAULT_FPS));
+    }
+
+    static int getDefaultBitrate(Context context, String resolution, String fps) {
+        if (BuildConfig.DIRECT_BOX_PROFILE && isTvOrAmlogicDevice(context)
+                && RES_1080P.equals(resolution) && "60".equals(fps)) {
+            return DIRECT_BOX_BITRATE_KBPS;
+        }
+        return getDefaultBitrate(resolution, fps);
     }
 
     private static FormatOption getVideoFormatValue(Context context) {
@@ -837,6 +868,7 @@ public class PreferenceConfiguration {
                 .remove(TV_GAMING_DEFAULTS_V7_SEEDED_PREF_STRING)
                 .remove(TV_GAMING_DEFAULTS_V8_SEEDED_PREF_STRING)
                 .remove(TV_GAMING_DEFAULTS_V9_SEEDED_PREF_STRING)
+                .remove(DIRECT_BOX_PROFILE_APPLIED)
                 .apply();
     }
 
@@ -883,7 +915,7 @@ public class PreferenceConfiguration {
             editor.putString(FPS_PREF_STRING, "60");
         }
         if (!prefs.contains(BITRATE_PREF_STRING)) {
-            editor.putInt(BITRATE_PREF_STRING, 35000);
+            editor.putInt(BITRATE_PREF_STRING, savedBitrateKbps(prefs, 35000));
         }
         if (!prefs.contains(VIDEO_FORMAT_PREF_STRING)) {
             editor.putString(VIDEO_FORMAT_PREF_STRING, "forceh265");
@@ -983,6 +1015,44 @@ public class PreferenceConfiguration {
         editor.apply();
     }
 
+    private static int savedBitrateKbps(SharedPreferences prefs, int fallback) {
+        int kbps = prefs.getInt(BITRATE_PREF_STRING, 0);
+        if (kbps > 0) return kbps;
+        int legacyMbps = prefs.getInt(BITRATE_PREF_OLD_STRING, 0);
+        return legacyMbps > 0 && legacyMbps <= Integer.MAX_VALUE / 1000 ? legacyMbps * 1000 : fallback;
+    }
+
+    // Apply the requested stream and input profile once per installation, including a 333 update.
+    // Keep subsequent edits and never touch pairing or Android's enabled accessibility services.
+    static void applyDirectBoxProfile(SharedPreferences prefs) {
+        if (prefs.getBoolean(DIRECT_BOX_PROFILE_APPLIED, false)) {
+            return;
+        }
+        int bitrateKbps = Math.max(DIRECT_BOX_BITRATE_KBPS, savedBitrateKbps(prefs, 0));
+        prefs.edit()
+                .remove(LEGACY_RES_FPS_PREF_STRING)
+                .putString(RESOLUTION_PREF_STRING, RES_1080P)
+                .putString(FPS_PREF_STRING, "60")
+                .putInt(BITRATE_PREF_STRING, bitrateKbps)
+                .putString(VIDEO_FORMAT_PREF_STRING, "forceh265")
+                .putString(VIDEO_RENDERER_PREF_STRING, "direct")
+                .putString(FRAME_PACING_PREF_STRING, "mibox-60hz")
+                .putString(ACTUAL_DISPLAY_REFRESH_RATE_PREF_STRING, "")
+                .putString(VSYNC_MODE_PREF_STRING, "off")
+                .putString(JITTER_BUFFER_PREF_STRING, "low-latency")
+                .putBoolean(STRETCH_PREF_STRING, false)
+                .putBoolean(ENABLE_HDR_PREF_STRING, false)
+                .putBoolean(ENABLE_HDR_COMPAT_PREF_STRING, false)
+                .putBoolean(FULL_RANGE_PREF_STRING, true)
+                .putBoolean(ASYNC_DECODE_PREF_STRING, false)
+                .putBoolean(ASYNC_LFR_PREF_STRING, false)
+                .putBoolean(SYNC_LFR_PREF_STRING, false)
+                .putBoolean(ABSOLUTE_MOUSE_MODE_PREF_STRING, false)
+                .putInt("seekbar_mibox_mouse_sensitivity", 100)
+                .putBoolean(DIRECT_BOX_PROFILE_APPLIED, true)
+                .apply();
+    }
+
     public static void completeLanguagePreferenceMigration(Context context) {
         // Put our language option back to default which tells us that we've already migrated it
         SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
@@ -1043,7 +1113,11 @@ public class PreferenceConfiguration {
 
     public static PreferenceConfiguration readPreferences(Context context) {
         SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
-        seedTvGamingDefaultsIfNeeded(prefs, isTvOrAmlogicDevice(context));
+        boolean tv = isTvOrAmlogicDevice(context);
+        seedTvGamingDefaultsIfNeeded(prefs, tv);
+        if (tv && BuildConfig.DIRECT_BOX_PROFILE) {
+            applyDirectBoxProfile(prefs);
+        }
         PreferenceConfiguration config = new PreferenceConfiguration();
 
         // Migrate legacy preferences to the new locations
@@ -1121,9 +1195,10 @@ public class PreferenceConfiguration {
                 prefs.edit().putString(RESOLUTION_PREF_STRING, resStr).apply();
             }
 
-            config.width = PreferenceConfiguration.getWidthFromResolutionString(resStr);
-            config.height = PreferenceConfiguration.getHeightFromResolutionString(resStr);
-            config.fps = Integer.parseInt(prefs.getString(FPS_PREF_STRING, PreferenceConfiguration.DEFAULT_FPS));
+            int[] dimensions = parseDimensions(resStr, 1280, 720);
+            config.width = dimensions[0];
+            config.height = dimensions[1];
+            config.fps = positiveInt(prefs.getString(FPS_PREF_STRING, DEFAULT_FPS), 60);
         }
 
         if (!prefs.contains(SMALL_ICONS_PREF_STRING)) {
@@ -1142,7 +1217,7 @@ public class PreferenceConfiguration {
         }
 
         // This must happen after the preferences migration to ensure the preferences are populated
-        config.bitrate = prefs.getInt(BITRATE_PREF_STRING, prefs.getInt(BITRATE_PREF_OLD_STRING, 0) * 1000);
+        config.bitrate = savedBitrateKbps(prefs, 0);
         if (config.bitrate == 0) {
             config.bitrate = getDefaultBitrate(context);
         }
@@ -1252,7 +1327,7 @@ public class PreferenceConfiguration {
         config.dualSenseTriggerStrength = TriggerStrength.fromPref(
                 prefs.getString(DUALSENSE_TRIGGER_STRENGTH_PREF_STRING, Integer.toString(TriggerStrength.FULL)));
         config.overlayTriggerButton = prefs.getString(OVERLAY_TRIGGER_BUTTON_PREF_STRING, DEFAULT_OVERLAY_TRIGGER_BUTTON);
-        config.overlayHoldDurationMs = Integer.parseInt(prefs.getString(OVERLAY_HOLD_DURATION_PREF_STRING, DEFAULT_OVERLAY_HOLD_DURATION));
+        config.overlayHoldDurationMs = positiveInt(prefs.getString(OVERLAY_HOLD_DURATION_PREF_STRING, DEFAULT_OVERLAY_HOLD_DURATION), 1500);
         config.leftEdgeSwipeAction = prefs.getString(LEFT_EDGE_SWIPE_ACTION_PREF_STRING, DEFAULT_LEFT_EDGE_SWIPE_ACTION);
         config.enableFloatingButton = prefs.getBoolean(ENABLE_FLOATING_BUTTON_PREF_STRING, DEFAULT_ENABLE_FLOATING_BUTTON);
         config.backOpensMenu = prefs.getBoolean(BACK_OPENS_MENU_PREF_STRING, DEFAULT_BACK_OPENS_MENU);

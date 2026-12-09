@@ -116,7 +116,9 @@
     <string name="conn_error_title">Erro de Conexão</string>
     <string name="perf_overlay_decoder">Decodificador: %1$s</string>
     <string name="perf_overlay_fps">FPS in/render: %1$.2f / %2$.2f FPS (%3$+.1f%%)</string>
+    <string name="perf_overlay_direct_fps">FPS recebidos / enviados à superfície: %1$.2f / %2$.2f (%3$+.1f%%)</string>
     <string name="perf_overlay_streamdetails">Transmissão: %1$s %2$.2f FPS</string>
+    <string name="perf_overlay_direct_output">Saída direta · superfície %1$dx%2$d · modo de tela %3$dx%4$d</string>
     <string name="perf_overlay_netlatency">Latência média da rede: %1$d ms (variação: %2$d ms)</string>
     <string name="perf_overlay_dectime">Tempo médio de decodificação: %1$.2f ms</string>
     <string name="perf_overlay_codec_samples">Entrada até saída do decoder: média %1$.2f ms · máx. %2$.2f ms · quadros: %3$d</string>
@@ -252,7 +254,7 @@
     <string name="vulkan_sharpening_balanced">Equilibrado (CAS)</string>
     <string name="vulkan_sharpening_crisp">Nítido (CAS+)</string>
     <string name="title_vulkan_sharpening">Nitidez de imagem (Vulkan RCAS)</string>
-    <string name="summary_vulkan_sharpening">Restaura detalhes finos suavizados pela compressão de vídeo sem halos artificiais (apenas renderizador Vulkan)</string>
+    <string name="summary_vulkan_sharpening">Realça o contraste de linhas finas e bordas (apenas no Vulkan)</string>
     <string name="title_fec_percent">Correção de erros (FEC)</string>
     <string name="summary_fec_percent">Define a porcentagem de pacotes redundantes que o Sunshine envia para recuperar perdas de rede sem travar esperando um keyframe</string>
     <string name="fec_percent_default">Padrão do host</string>
@@ -351,7 +353,7 @@
     <string name="dithering_low">Baixo</string>
     <string name="dithering_high">Alto (recomendado)</string>
     <string name="title_spatial_dithering">Dithering espacial</string>
-    <string name="summary_spatial_dithering">Elimina faixas de cor (color banding) em cenas escuras através de dithering espacial via shader Vulkan</string>
+    <string name="summary_spatial_dithering">Usa granulação fina para disfarçar faixas de cor em gradientes (apenas no Vulkan)</string>
     <string name="title_jitter_buffer">Buffer contra variações de rede (Jitter Buffer)</string>
     <string name="summary_jitter_buffer">Tolerância para variações no tempo de chegada dos pacotes de vídeo</string>
     <string name="jitter_buffer_lowest_latency">Latência mínima (0 a 1 ms)</string>
@@ -870,11 +872,11 @@
     <string name="cg_a11y_overrides">Ajustes rápidos de transmissão</string>
     <string name="cg_a11y_auto_resume">Retomada automática de sessão</string>
     <string name="title_keyboard_accessibility">Serviço de teclado físico (Acessibilidade)</string>
-    <string name="summary_keyboard_accessibility_on">Ativo — Alt+Tab, tecla Windows e atalhos vão direto ao PC.</string>
-    <string name="summary_keyboard_accessibility_off">Desativado — toque para abrir. Após ativar 1 vez, futuras atualizações mantêm ativo.</string>
+    <string name="summary_keyboard_accessibility_on">Ativo para atalhos do teclado físico durante a transmissão.</string>
+    <string name="summary_keyboard_accessibility_off">Abra a Acessibilidade do Android para ativar o serviço de teclado físico.</string>
     <string name="keyboard_accessibility_dialog_title">Serviço de teclado físico</string>
-    <string name="keyboard_accessibility_dialog_message_on">O serviço de acessibilidade do teclado físico está ATIVO.\n\nAlt+Tab, tecla Windows e atalhos do sistema são encaminhados ao PC durante o streaming, e as próximas atualizações do MiWire mantêm esta opção ativada.</string>
-    <string name="keyboard_accessibility_dialog_message_off">Por segurança do sistema, o Android TV não permite que um APK ative a Acessibilidade sozinho na instalação.\n\n1. Ative \"Serviço de teclado estendido MiWire\" uma vez em Acessibilidade do Android.\n2. Se o Android TV 14 bloquear com \"Configuração restrita\", libere em Informações do app ou execute via ADB:\n\nadb shell appops set com.miwire ACCESS_RESTRICTED_SETTINGS allow\nadb shell settings put secure enabled_accessibility_services com.miwire/com.limelight.KeyboardAccessibilityService\n\nDepois de ativar uma vez, as atualizações futuras do MiWire mantêm o serviço ativo automaticamente.</string>
+    <string name="keyboard_accessibility_dialog_message_on">O Android habilitou o serviço de teclado físico. Durante a transmissão, ele encaminha os atalhos ao PC.</string>
+    <string name="keyboard_accessibility_dialog_message_off">Na Acessibilidade do Android, selecione o serviço de teclado físico do MiWire e ative-o. Se a TV mostrar Configuração restrita, abra as informações desta instalação do MiWire e permita as configurações restritas primeiro.</string>
     <string name="keyboard_accessibility_open">Abrir Acessibilidade</string>
     <string name="keyboard_accessibility_no_settings">Abra Configurações do Android → Acessibilidade e ative Serviço de teclado estendido MiWire.</string>
     <string name="credit_starwire">Projeto original do fork (por SicarioGaming): base da interface Cover Glow, microfone criptografado (SWMC v1), passthrough USB/IP, DualSense Bluetooth, testes e CI.</string>

@@ -17,7 +17,22 @@ import com.limelight.R;
 import com.limelight.ui.CoverGlowSettings;
 import com.limelight.utils.UiHelper;
 
+import java.math.BigDecimal;
+
 public class AppStreamSettings extends Activity {
+    static String formatBitrateMbps(int kbps) {
+        return kbps > 0 ? BigDecimal.valueOf(kbps, 3).stripTrailingZeros().toPlainString() : "";
+    }
+
+    static int parseBitrateKbps(String mbps) {
+        if (mbps == null) return 0;
+        try {
+            double kbps = Double.parseDouble(mbps.trim().replace(',', '.')) * 1000;
+            return kbps > 0 && kbps <= Integer.MAX_VALUE ? (int) Math.round(kbps) : 0;
+        } catch (NumberFormatException ignored) {
+            return 0;
+        }
+    }
     public static final String EXTRA_APP_KEY = "AppKey";
     public static final String EXTRA_APP_NAME = "AppName";
 
@@ -175,7 +190,7 @@ public class AppStreamSettings extends Activity {
             fpsPref.setCustomOnly(true);
             fpsPref.setDefaultEntry(getDefaultEntryName());
             fpsPref.setValue(currentSettings.fps > 0 ? String.valueOf(currentSettings.fps) : "");
-            bitratePref.setText(currentSettings.bitrate > 0 ? String.valueOf(currentSettings.bitrate / 1000) : "");
+            bitratePref.setText(formatBitrateMbps(currentSettings.bitrate));
             actualDisplayRefreshRatePref.setText(currentSettings.actualDisplayRefreshRate > 0 ? String.valueOf(currentSettings.actualDisplayRefreshRate) : "");
             setupListPreference(framePacingPref, R.array.video_frame_pacing_names, R.array.video_frame_pacing_values, currentSettings.framePacing);
             setupListPreference(enableHdrPref, R.array.hdr_setting_names, R.array.hdr_setting_values, currentSettings.enableHdr);
@@ -302,16 +317,8 @@ public class AppStreamSettings extends Activity {
             int fps = parseInt(fpsPref.getValue());
 
             // Convert bitrate from Mbps back to kbps for storage
-            int bitrateKbps = parseInt(bitratePref.getText()) * 1000;
-
-            double actualDisplayRefreshRate = 0;
-            String actualDisplayRefreshRateText = actualDisplayRefreshRatePref.getText();
-            if (actualDisplayRefreshRateText != null && !actualDisplayRefreshRateText.isEmpty()) {
-                try {
-                    actualDisplayRefreshRate = Double.parseDouble(actualDisplayRefreshRateText);
-                } catch (NumberFormatException ignored) {
-                }
-            }
+            int bitrateKbps = parseBitrateKbps(bitratePref.getText());
+            double actualDisplayRefreshRate = PreferenceConfiguration.parseManualRefreshRate(actualDisplayRefreshRatePref.getText());
 
             // Empty strings represent the default and are saved as null
             AppPreferences.AppSettings settings = new AppPreferences.AppSettings(

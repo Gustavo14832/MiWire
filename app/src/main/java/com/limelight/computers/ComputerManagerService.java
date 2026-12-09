@@ -1,7 +1,6 @@
 package com.limelight.computers;
 
 import java.io.IOException;
-import java.io.OutputStream;
 import java.io.StringReader;
 import java.net.Inet4Address;
 import java.net.InetAddress;
@@ -908,11 +907,10 @@ public class ComputerManagerService extends Service {
                             }
                             if (!appList.isEmpty() &&
                                     (!list.isEmpty() || emptyAppListResponses >= EMPTY_LIST_THRESHOLD)) {
-                                // Open the cache file
-                                try (final OutputStream cacheOut = CacheHelper.openCacheFileForOutput(
-                                        getCacheDir(), "applist", computer.uuid)
-                                ) {
-                                    CacheHelper.writeStringToOutputStream(cacheOut, appList);
+                                try {
+                                    String completeList = appList;
+                                    CacheHelper.replaceCacheFile(CacheHelper.openPath(false, getCacheDir(), "applist", computer.uuid),
+                                            out -> CacheHelper.writeStringToOutputStream(out, completeList));
                                 } catch (IOException e) {
                                     e.printStackTrace();
                                 }

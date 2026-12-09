@@ -56,14 +56,18 @@ public final class PacingStats {
         return snapshot(Float.POSITIVE_INFINITY);
     }
 
-    public synchronized Snapshot snapshot(float longIntervalMs) {
+    public Snapshot snapshot(float longIntervalMs) {
         Snapshot snap = new Snapshot();
-        snap.sampleCount = count;
-        if (count == 0) {
-            return snap;
+        float[] sorted;
+        synchronized (this) {
+            if (count == 0) {
+                return snap;
+            }
+            sorted = Arrays.copyOf(deltasMs, count);
         }
-        float[] sorted = new float[count];
-        System.arraycopy(deltasMs, 0, sorted, 0, count);
+        // Sorting the snapshot must not hold the lock used on each frame.
+        int count = sorted.length;
+        snap.sampleCount = count;
         Arrays.sort(sorted);
         snap.p50Ms = sorted[(int) (count * 0.50f)];
         snap.p95Ms = sorted[Math.min(count - 1, (int) (count * 0.95f))];

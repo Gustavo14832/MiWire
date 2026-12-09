@@ -3,9 +3,16 @@ package com.limelight;
 final class FullHdTvMode {
     private FullHdTvMode() {}
 
-    static boolean needsUpgrade(boolean tv, int streamWidth, int streamHeight, int fps, int width, int height) {
+    static boolean preferFullHd60(boolean tv, int streamWidth, int streamHeight, int fps,
+                                  int width, int height, boolean directMiBox60) {
         return tv && streamWidth == 1920 && streamHeight == 1080 && fps == 60 &&
-                width <= 1920 && height <= 1080 && (width < 1920 || height < 1080);
+                width <= 1920 && height <= 1080 && (width < 1920 || height < 1080 || directMiBox60);
+    }
+
+    static boolean useNativeVideoSurface(boolean tv, boolean direct, int streamWidth, int streamHeight,
+                                         int displayWidth, int displayHeight) {
+        return tv && direct && streamWidth == 1920 && streamHeight == 1080 &&
+                displayWidth == streamWidth && displayHeight == streamHeight;
     }
 
     // Accept both NTSC fractional and integer 60 Hz timings. Prefer the closest to the stream.

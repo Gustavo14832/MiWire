@@ -986,14 +986,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         // one, it's measured once the display mode is set (see startConnection()).
         int refreshRateX100 = 0;
         int refreshRateUhz = 0;
-        if (prefConfig.actualDisplayRefreshRate != null && !prefConfig.actualDisplayRefreshRate.isBlank()) {
-            float actualDisplayRefreshRateFloat = Float.parseFloat(prefConfig.actualDisplayRefreshRate);
-            if (actualDisplayRefreshRateFloat > 0) {
-                refreshRateX100 = (int)(actualDisplayRefreshRateFloat * 100);
-                if (actualDisplayRefreshRateFloat < 2000f) {
-                    refreshRateUhz = (int) Math.round(actualDisplayRefreshRateFloat * 1_000_000.0);
-                }
-            }
+        double manualHz = PreferenceConfiguration.parseManualRefreshRate(prefConfig.actualDisplayRefreshRate);
+        if (manualHz > 0) {
+            refreshRateX100 = (int) Math.round(manualHz * 100);
+            refreshRateUhz = (int) Math.round(manualHz * 1_000_000);
         }
         manualRefreshRateX100 = refreshRateX100 > 0;
 
@@ -1463,13 +1459,19 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         Display display = getWindowManager().getDefaultDisplay();
         WindowManager.LayoutParams windowLayoutParams = getWindow().getAttributes();
         float displayRefreshRate;
+        boolean useNativeVideoSurface = false;
 
         // On M, we can explicitly set the optimal display mode
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             Display.Mode bestMode = display.getMode();
-            boolean needsFullHd = FullHdTvMode.needsUpgrade(isAndroidTV, prefConfig.width, prefConfig.height,
-                    prefConfig.fps, bestMode.getPhysicalWidth(), bestMode.getPhysicalHeight());
-            Display.Mode fullHdMode = null;
+            boolean directVideo = prefConfig.videoRenderer != PreferenceConfiguration.VideoRendererOption.VULKAN &&
+                    prefConfig.videoFormat != PreferenceConfiguration.FormatOption.FORCE_PYROWAVE;
+            boolean preferFullHd60 = FullHdTvMode.preferFullHd60(isAndroidTV, prefConfig.width, prefConfig.height,
+                    prefConfig.fps, bestMode.getPhysicalWidth(), bestMode.getPhysicalHeight(),
+                    directVideo && prefConfig.framePacing == PreferenceConfiguration.FRAME_PACING_MIBOX_60HZ);
+            // Keep the active mode ID when several advertised modes have equally good timings.
+            Display.Mode fullHdMode = preferFullHd60 && FullHdTvMode.isBetter(bestMode.getPhysicalWidth(),
+                    bestMode.getPhysicalHeight(), bestMode.getRefreshRate(), 0) ? bestMode : null;
             boolean isNativeResolutionStream = PreferenceConfiguration.isNativeResolution(prefConfig.width, prefConfig.height);
             boolean refreshRateIsGood = isRefreshRateGoodMatch(bestMode.getRefreshRate());
             boolean refreshRateIsEqual = isRefreshRateEqualMatch(bestMode.getRefreshRate());
@@ -1478,7 +1480,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                     bestMode.getPhysicalHeight()+"x"+bestMode.getRefreshRate());
 
             for (Display.Mode candidate : display.getSupportedModes()) {
-                if (needsFullHd && FullHdTvMode.isBetter(candidate.getPhysicalWidth(), candidate.getPhysicalHeight(),
+                if (preferFullHd60 && FullHdTvMode.isBetter(candidate.getPhysicalWidth(), candidate.getPhysicalHeight(),
                         candidate.getRefreshRate(), fullHdMode == null ? 0 : fullHdMode.getRefreshRate())) {
                     fullHdMode = candidate;
                 }
@@ -1587,6 +1589,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             }
 
             displayRefreshRate = bestMode.getRefreshRate();
+            useNativeVideoSurface = FullHdTvMode.useNativeVideoSurface(isAndroidTV, directVideo,
+                    prefConfig.width, prefConfig.height, bestMode.getPhysicalWidth(), bestMode.getPhysicalHeight());
         }
         // On L, we can at least tell the OS that we want a refresh rate
         else {
@@ -1634,11 +1638,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             }
         }
 
-        if (prefConfig.stretchVideo || aspectRatioMatch) {
+        if (prefConfig.stretchVideo || aspectRatioMatch || useNativeVideoSurface) {
             // Set the surface to the size of the video
             streamView.getHolder().setFixedSize(prefConfig.width, prefConfig.height);
         }
-        else {
+        if (!prefConfig.stretchVideo && !aspectRatioMatch) {
             // Set the surface to scale based on the aspect ratio of the stream
             streamView.setDesiredAspectRatio((double)prefConfig.width / (double)prefConfig.height);
         }
@@ -3767,8 +3771,20 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             refreshMeter = DisplayRefreshMeter.measure(getWindowManager().getDefaultDisplay(),
                     refreshHz -> {
                         refreshMeter = null;
+                        updateOutputGeometry(holder);
                         startConnection(refreshHz);
                     });
+        } else {
+            updateOutputGeometry(holder);
+        }
+    }
+
+    private void updateOutputGeometry(SurfaceHolder holder) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && decoderRenderer != null) {
+            Rect surfaceFrame = holder.getSurfaceFrame();
+            Display.Mode mode = getWindowManager().getDefaultDisplay().getMode();
+            decoderRenderer.setDirectOutputGeometry(surfaceFrame.width(), surfaceFrame.height(),
+                    mode.getPhysicalWidth(), mode.getPhysicalHeight());
         }
     }
 

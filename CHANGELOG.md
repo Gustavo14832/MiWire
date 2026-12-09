@@ -12,6 +12,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+- The 335 direct Box APK updates 333 in place. On first launch its TV profile sets
+  1080p60 HEVC, 80 Mb/s (or a higher saved value), Mi Box pacing and relative mouse at 100%.
+  Later edits are retained. The system keeps control of accessibility authorization.
+- TV migration also reads bitrates stored in whole Mb/s by older versions. Very low
+  custom frame rates now get a positive suggested bitrate.
+- Physical keyboard shortcuts preserve modifiers and key repeats for Escape and
+  allow Android to handle keys the stream declines. Keyboard filtering avoids unused view events.
+- Covers and the PC app list are replaced after the download finishes successfully.
+  Per-game settings retain fractional bitrates and refresh rates, and ignore disabled shortcut overrides.
+- The stats overlay handles empty windows, the microphone meter reuses its sample
+  result, and About opens the source commit for candidate APKs.
+- The on-screen analog stick follows vertical input through its center and clamps
+  diagonals to its circular travel using the touch coordinates directly.
+
+- The direct Mi Box 60 Hz profile requests the closest advertised 1080p60 mode
+  even when the TV already reports 1080p. Decoder recovery skips the VSYNC observer.
+- Direct playback maintains its pacing percentiles incrementally. The FPS overlay
+  counts released frames across sampling windows and sorts timing snapshots outside the frame callback lock.
+
+- Direct 1080p playback on a matching Android TV display keeps a full-size video
+  surface with stretch disabled. The detailed overlay shows both sizes.
 - Direct Mi Box 60 Hz pacing uses the Android frame deadline to recover more
   display intervals when a decoded frame arrives close to its refresh.
 - On Android 13 and later, direct Mi Box 60 Hz pacing uses the display's VSYNC
