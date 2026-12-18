@@ -27,6 +27,10 @@ public class DirectBoxProfileTest {
         assertEquals(80_000, PreferenceConfiguration.getDefaultBitrate(context, "1920x1080", "60"));
         assertEquals(PreferenceConfiguration.VideoRendererOption.DIRECT, config.videoRenderer);
         assertFalse(config.stretchVideo);
+        assertFalse(config.enablePerfOverlay);
+        PreferenceManager.getDefaultSharedPreferences(context).edit()
+                .putBoolean("checkbox_enable_perf_overlay", true).commit();
+        assertTrue(PreferenceConfiguration.readPreferences(context).enablePerfOverlay);
     }
 
     @Test public void freshInstallAndExisting333GetTheProfileOnlyOnce() {

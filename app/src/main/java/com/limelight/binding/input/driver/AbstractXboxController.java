@@ -16,6 +16,9 @@ import java.nio.ByteOrder;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public abstract class AbstractXboxController extends AbstractController {
+    public static volatile boolean shortUsbPoll;
+    public static final java.util.concurrent.atomic.AtomicInteger slowReads = new java.util.concurrent.atomic.AtomicInteger();
+
     protected final UsbDevice device;
     protected final UsbDeviceConnection connection;
 
@@ -62,6 +65,7 @@ public abstract class AbstractXboxController extends AbstractController {
     }
 
     void readInput() {
+        BoxUsbPolicy policy = new BoxUsbPolicy();
         byte[] buffer = new byte[64];
         ByteBuffer packet = ByteBuffer.wrap(buffer).order(ByteOrder.LITTLE_ENDIAN);
         while (!Thread.currentThread().isInterrupted() && !stopped.get()) {
@@ -78,14 +82,25 @@ public abstract class AbstractXboxController extends AbstractController {
             do {
                 // Read the next input state packet
                 long lastMillis = SystemClock.uptimeMillis();
-                res = connection.bulkTransfer(inEndpt, buffer, buffer.length, 3000);
+                boolean shortPoll = shortUsbPoll;
+                res = connection.bulkTransfer(inEndpt, buffer, buffer.length, shortPoll ? 64 : 3000);
+                long duration = SystemClock.uptimeMillis() - lastMillis;
+                if (duration >= 500) slowReads.incrementAndGet();
+                boolean unplugged = policy.disconnected(shortPoll, res, duration);
 
                 // If we get a zero length response, treat it as an error
                 if (res == 0) {
                     res = -1;
                 }
 
-                if (res < 0 && SystemClock.uptimeMillis() - lastMillis < 1000) {
+                if (shortPoll && res < 0 && !stopped.get()) {
+                    if (unplugged) {
+                        stop();
+                        break;
+                    }
+                    try { Thread.sleep(8); }
+                    catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
+                } else if (unplugged && !stopped.get()) {
                     LimeLog.warning("Detected device I/O error");
                     stop();
                     break;

@@ -20,7 +20,7 @@ final class FrameArrivalTiming {
             long hostGapUs = ptsUs > previousPtsUs ? ptsUs - previousPtsUs : -1;
             long receiveGapUs = receiveUs - previousReceiveUs;
             long enqueueGapUs = enqueueUs - previousEnqueueUs;
-            long frameStep = Integer.toUnsignedLong(frame - previousFrame);
+            long frameStep = Math.max(0, frame - previousFrame);
             longest = new Gap(hostGapUs, receiveGapUs, enqueueGapUs, submitGapUs, frameStep);
         }
         previousFrame = frame;
@@ -28,6 +28,12 @@ final class FrameArrivalTiming {
         previousReceiveUs = receiveUs;
         previousEnqueueUs = enqueueUs;
         previousSubmitUs = submitUs;
+    }
+
+    void reset() {
+        previousSubmitUs = 0;
+        longestSubmitUs = 0;
+        longest = null;
     }
 
     Gap takeLongest() {

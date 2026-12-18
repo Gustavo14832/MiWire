@@ -45,7 +45,8 @@ public class NvConnection {
     private LimelightCryptoProvider cryptoProvider;
     private String uniqueId;
     private ConnectionContext context;
-    private static Semaphore connectionAllowed = new Semaphore(1);
+    private static final Semaphore connectionAllowed = new Semaphore(1);
+    private final StreamLease lease = new StreamLease(connectionAllowed);
     private final boolean isMonkey;
     private final Context appContext;
 
@@ -98,18 +99,17 @@ public class NvConnection {
     }
 
     public void stop() {
-        // Interrupt any pending connection. This is thread-safe.
-        MoonBridge.interruptConnection();
-
-        // Moonlight-core is not thread-safe with respect to connection start and stop, so
-        // we must not invoke that functionality in parallel.
+        if (!lease.cancel(MoonBridge::interruptConnection)) return;
         synchronized (MoonBridge.class) {
-            MoonBridge.stopConnection();
-            MoonBridge.cleanupBridge();
+            // A failed or cancelled native start has already released its permit.
+            if (!lease.ownsBridge()) return;
+            try {
+                MoonBridge.stopConnection();
+            } finally {
+                MoonBridge.cleanupBridge();
+                lease.release();
+            }
         }
-
-        // Now a pending connection can be processed
-        connectionAllowed.release();
     }
 
     private InetAddress resolveServerAddress() throws IOException {
@@ -409,6 +409,7 @@ public class NvConnection {
 
                 String appName = context.streamConfig.getApp().getAppName();
 
+                if (lease.cancelled()) return;
                 context.connListener.stageStarting(appName);
 
                 try {
@@ -435,7 +436,7 @@ public class NvConnection {
                 // Acquire the connection semaphore to ensure we only have one
                 // connection going at once.
                 try {
-                    connectionAllowed.acquire();
+                    if (!lease.acquire()) return;
                 } catch (InterruptedException e) {
                     context.connListener.displayMessage(e.getMessage());
                     context.connListener.stageFailed(appName, 0, 0);
@@ -445,31 +446,34 @@ public class NvConnection {
                 // Moonlight-core is not thread-safe with respect to connection start and stop, so
                 // we must not invoke that functionality in parallel.
                 synchronized (MoonBridge.class) {
-                    MoonBridge.setupBridge(videoDecoderRenderer, audioRenderer, connectionListener,
-                            context.streamConfig.getSupportedVideoFormats());
-                    int ret = MoonBridge.startConnection(context.serverAddress.address,
-                            context.serverAppVersion, context.serverGfeVersion, context.rtspSessionUrl,
-                            context.serverCodecModeSupport,
-                            context.negotiatedWidth, context.negotiatedHeight,
-                            context.streamConfig.getRefreshRate(), context.streamConfig.getBitrate(),
-                            context.negotiatedPacketSize, context.negotiatedRemoteStreaming,
-                            context.streamConfig.getAudioConfiguration().toInt(),
-                            context.streamConfig.getSupportedVideoFormats(),
-                            context.streamConfig.getClientRefreshRateX100(),
-                            context.riKey.getEncoded(), ib.array(),
-                            context.videoCapabilities,
-                            context.streamConfig.getColorSpace(),
-                            context.streamConfig.getColorRange(),
-                            context.streamConfig.getEnableMicrophone(),
-                            context.streamConfig.getFecPercentage(),
-                            context.streamConfig.getExactSlicesPerFrame(),
-                            context.streamConfig.getClientRefreshRateUhz());
-                    if (ret != 0) {
-                        // LiStartConnection() failed, so the caller is not expected
-                        // to stop the connection themselves. We need to release their
-                        // semaphore count for them.
-                        connectionAllowed.release();
-                        return;
+                    boolean started = false;
+                    try {
+                        if (lease.cancelled()) return;
+                        MoonBridge.setupBridge(videoDecoderRenderer, audioRenderer, connectionListener,
+                                context.streamConfig.getSupportedVideoFormats());
+                        int ret = MoonBridge.startConnection(context.serverAddress.address,
+                                context.serverAppVersion, context.serverGfeVersion, context.rtspSessionUrl,
+                                context.serverCodecModeSupport,
+                                context.negotiatedWidth, context.negotiatedHeight,
+                                context.streamConfig.getRefreshRate(), context.streamConfig.getBitrate(),
+                                context.negotiatedPacketSize, context.negotiatedRemoteStreaming,
+                                context.streamConfig.getAudioConfiguration().toInt(),
+                                context.streamConfig.getSupportedVideoFormats(),
+                                context.streamConfig.getClientRefreshRateX100(),
+                                context.riKey.getEncoded(), ib.array(),
+                                context.videoCapabilities,
+                                context.streamConfig.getColorSpace(),
+                                context.streamConfig.getColorRange(),
+                                context.streamConfig.getEnableMicrophone(),
+                                context.streamConfig.getFecPercentage(),
+                                context.streamConfig.getExactSlicesPerFrame(),
+                                context.streamConfig.getClientRefreshRateUhz());
+                        started = ret == 0;
+                    } finally {
+                        if (!started) {
+                            MoonBridge.cleanupBridge();
+                            lease.release();
+                        }
                     }
                 }
             }

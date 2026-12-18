@@ -1057,10 +1057,27 @@
     <string name="title_mibox_mouse_sensitivity">Mi Box mouse sensitivity</string>
     <string name="summary_mibox_mouse_sensitivity">Adjusts the captured relative mouse in Mi Box pacing mode. The maximum setting preserves the original distance.</string>
     <string name="perf_overlay_release_intervals">Frame release: %1$s</string>
-    <string name="perf_overlay_surface_intervals">Surface: p50/95/99 %1$.1f/%2$.1f/%3$.1f ms (n=%4$d)</string>
+    <string name="perf_overlay_surface_intervals">Surface: %5$.1f FPS p50/95/99 %1$.1f/%2$.1f/%3$.1f ms (n=%4$d)</string>
     <string name="perf_overlay_surface_gaps">Surface gaps over 1.5 refreshes: %1$d · longest %2$.1f ms</string>
     <string name="perf_overlay_codec_sync">Decode mode: synchronous</string>
     <string name="perf_overlay_arrival_gap">Largest input gap (ms), source/first packet/assembled/app: %1$s/%2$.1f/%3$.1f/%4$.1f · frame step %5$d</string>
     <string name="perf_overlay_codec_async">Decode mode: asynchronous</string>
     <string name="perf_overlay_codec_async_lfr">Decode mode: asynchronous with LFR</string>
+    <string name="box_diagnostics">Diagnostics</string>
+    <string name="box_pipeline">Received %1$.1f / Decoded %2$.1f / Released %3$.1f</string>
+    <string name="box_slow">   >25 ms %1$d   >40 ms %2$d</string>
+    <string name="box_status">%1$s  ·  %2$.2f Hz\n%3$s\nFrames %4$d  ·  Missing %5$d  ·  Bursts %6$d  ·  Late %7$d\nAudio underruns %8$d  ·  Gaps %9$d  ·  Drops %10$d  ·  Restarts %11$d\nUSB reads over 500 ms (including idle) %12$d</string>
+    <string name="box_surface">Measure Surface with panel hidden</string>
+    <string name="box_recovery">Test 60 Hz recovery</string>
+    <string name="box_reserve">Test adaptive reserve (+0 to 16.7 ms)</string>
+    <string name="box_usb">Test short Xbox USB reads</string>
+    <string name="box_csv">Save CSV</string>
+    <string name="box_routes">Saved routes</string>
+    <string name="box_clear">Clear history</string>
+    <string name="box_empty">No saved routes</string>
+    <string name="box_saved">CSV saved in %1$s</string>
+    <string name="box_failed">Could not save diagnostics</string>
+    <string name="box_mode">Check display mode for 1080p60</string>
+    <string name="box_unavailable">Frame trace requires Direct at 1080p60 with Mi Box pacing</string>
+    <string name="box_total">Estimated stream %1$s  %2$.1f FPS</string>
 </resources>

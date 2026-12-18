@@ -351,6 +351,10 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         InputDeviceContext newContext = createInputDeviceContextForDevice(device);
         newContext.migrateContext(existingContext);
         inputDeviceContexts.put(deviceId, newContext);
+        if (newContext.assignedControllerNumber && !stopped) {
+            stateSender.resetController(newContext.controllerNumber);
+            sendControllerInputPacket(newContext,true);
+        }
     }
 
     /**
@@ -556,7 +560,54 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         return mask;
     }
 
+    private GenericControllerContext remainingSource(GenericControllerContext old) {
+        for (int i=0; i<inputDeviceContexts.size(); i++) {
+            InputDeviceContext other = inputDeviceContexts.valueAt(i);
+            if (other.hasJoystickAxes && other != old && other.assignedControllerNumber && other.controllerNumber == old.controllerNumber)
+                return other;
+        }
+        for (int i=0; i<usbDeviceContexts.size(); i++) {
+            GenericControllerContext other = usbDeviceContexts.valueAt(i);
+            if (other != old && other.assignedControllerNumber && other.controllerNumber == old.controllerNumber)
+                return other;
+        }
+        return null;
+    }
+
+    private final BoxInput.Focus controllerFocus = new BoxInput.Focus();
+
+    public void windowFocus(boolean focused) {
+        if (stopped || !controllerFocus.update(focused, android.os.SystemClock.uptimeMillis())) return;
+        overlayTriggeredByRemoteBack = false;
+        cancelOverlayMenuHoldDetection();
+        releaseAllControllerInput();
+    }
+
+    private void clearSource(InputDeviceContext ctx) {
+        ctx.inputMap = ctx.pendingOverlayTriggerPressFlag = ctx.emulatingButtonFlags = 0;
+        ctx.pendingExit = ctx.pendingQuit = false;
+        ctx.leftTrigger = ctx.rightTrigger = 0;
+        ctx.leftStickX = ctx.leftStickY = ctx.rightStickX = ctx.rightStickY = 0;
+    }
+
     private void releaseControllerNumber(GenericControllerContext context) {
+        if (context.mouseEmulationActive) {
+            int held = context.mouseEmulationLastInputMap;
+            if ((held & ControllerPacket.A_FLAG) != 0) conn.sendMouseButtonUp(MouseButtonPacket.BUTTON_LEFT);
+            if ((held & ControllerPacket.B_FLAG) != 0) conn.sendMouseButtonUp(MouseButtonPacket.BUTTON_RIGHT);
+            context.mouseEmulationLastInputMap = 0;
+        }
+        if (context.assignedControllerNumber) {
+            GenericControllerContext other = remainingSource(context);
+            if (other != null) {
+                other.reservedControllerNumber |= context.reservedControllerNumber;
+                context.assignedControllerNumber = false;
+                context.reservedControllerNumber = false;
+                stateSender.resetController(other.controllerNumber);
+                sendControllerInputPacket(other, true);
+                return;
+            }
+        }
         // If we reserved a controller number, remove that reservation
         if (context.reservedControllerNumber) {
             LimeLog.info("Controller number "+context.controllerNumber+" is now available");
@@ -1216,27 +1267,7 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         }
     }
 
-    private byte maxByMagnitude(byte a, byte b) {
-        int absA = Math.abs(a);
-        int absB = Math.abs(b);
-        if (absA > absB) {
-            return a;
-        }
-        else {
-            return b;
-        }
-    }
 
-    private short maxByMagnitude(short a, short b) {
-        int absA = Math.abs(a);
-        int absB = Math.abs(b);
-        if (absA > absB) {
-            return a;
-        }
-        else {
-            return b;
-        }
-    }
 
     private short getActiveControllerMask() {
         if (prefConfig.multiController) {
@@ -1398,12 +1429,12 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
                     context.controllerNumber == controllerNumber &&
                     context.mouseEmulationActive == originalContext.mouseEmulationActive) {
                 inputMap |= context.inputMap;
-                leftTrigger |= maxByMagnitude(leftTrigger, context.leftTrigger);
-                rightTrigger |= maxByMagnitude(rightTrigger, context.rightTrigger);
-                leftStickX |= maxByMagnitude(leftStickX, context.leftStickX);
-                leftStickY |= maxByMagnitude(leftStickY, context.leftStickY);
-                rightStickX |= maxByMagnitude(rightStickX, context.rightStickX);
-                rightStickY |= maxByMagnitude(rightStickY, context.rightStickY);
+                leftTrigger = BoxInput.trigger(leftTrigger, context.leftTrigger);
+                rightTrigger = BoxInput.trigger(rightTrigger, context.rightTrigger);
+                leftStickX = BoxInput.axis(leftStickX, context.leftStickX);
+                leftStickY = BoxInput.axis(leftStickY, context.leftStickY);
+                rightStickX = BoxInput.axis(rightStickX, context.rightStickX);
+                rightStickY = BoxInput.axis(rightStickY, context.rightStickY);
             }
         }
         for (int i = 0; i < usbDeviceContexts.size(); i++) {
@@ -1412,22 +1443,22 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
                     context.controllerNumber == controllerNumber &&
                     context.mouseEmulationActive == originalContext.mouseEmulationActive) {
                 inputMap |= context.inputMap;
-                leftTrigger |= maxByMagnitude(leftTrigger, context.leftTrigger);
-                rightTrigger |= maxByMagnitude(rightTrigger, context.rightTrigger);
-                leftStickX |= maxByMagnitude(leftStickX, context.leftStickX);
-                leftStickY |= maxByMagnitude(leftStickY, context.leftStickY);
-                rightStickX |= maxByMagnitude(rightStickX, context.rightStickX);
-                rightStickY |= maxByMagnitude(rightStickY, context.rightStickY);
+                leftTrigger = BoxInput.trigger(leftTrigger, context.leftTrigger);
+                rightTrigger = BoxInput.trigger(rightTrigger, context.rightTrigger);
+                leftStickX = BoxInput.axis(leftStickX, context.leftStickX);
+                leftStickY = BoxInput.axis(leftStickY, context.leftStickY);
+                rightStickX = BoxInput.axis(rightStickX, context.rightStickX);
+                rightStickY = BoxInput.axis(rightStickY, context.rightStickY);
             }
         }
         if (defaultContext.controllerNumber == controllerNumber) {
             inputMap |= defaultContext.inputMap;
-            leftTrigger |= maxByMagnitude(leftTrigger, defaultContext.leftTrigger);
-            rightTrigger |= maxByMagnitude(rightTrigger, defaultContext.rightTrigger);
-            leftStickX |= maxByMagnitude(leftStickX, defaultContext.leftStickX);
-            leftStickY |= maxByMagnitude(leftStickY, defaultContext.leftStickY);
-            rightStickX |= maxByMagnitude(rightStickX, defaultContext.rightStickX);
-            rightStickY |= maxByMagnitude(rightStickY, defaultContext.rightStickY);
+            leftTrigger = BoxInput.trigger(leftTrigger, defaultContext.leftTrigger);
+            rightTrigger = BoxInput.trigger(rightTrigger, defaultContext.rightTrigger);
+            leftStickX = BoxInput.axis(leftStickX, defaultContext.leftStickX);
+            leftStickY = BoxInput.axis(leftStickY, defaultContext.leftStickY);
+            rightStickX = BoxInput.axis(rightStickX, defaultContext.rightStickX);
+            rightStickY = BoxInput.axis(rightStickY, defaultContext.rightStickY);
         }
 
         if (originalContext.mouseEmulationActive) {
@@ -1865,6 +1896,7 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
     }
 
     public boolean tryHandleTouchpadEvent(MotionEvent event) {
+        if (!controllerFocus.accepts(event.getEventTime())) return true;
         // Bail if this is not a touchpad or mouse event
         if (event.getSource() != InputDevice.SOURCE_TOUCHPAD &&
                 event.getSource() != InputDevice.SOURCE_MOUSE) {
@@ -1990,6 +2022,7 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
     }
 
     public boolean handleMotionEvent(MotionEvent event) {
+        if (!controllerFocus.accepts(event.getEventTime())) return true;
         InputDeviceContext context = getContextForEvent(event);
         if (context == null) {
             return true;
@@ -2570,30 +2603,20 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
      * host until it's pressed again.
      */
     public void releaseAllControllerInput() {
-        for (int i = 0; i < inputDeviceContexts.size(); i++) {
-            InputDeviceContext context = inputDeviceContexts.valueAt(i);
-            // Reset all button flags, triggers, and analog sticks to neutral
-            context.inputMap = 0;
-            context.leftTrigger = 0;
-            context.rightTrigger = 0;
-            context.leftStickX = 0;
-            context.leftStickY = 0;
-            context.rightStickX = 0;
-            context.rightStickY = 0;
-            sendControllerInputPacket(context, true);
+        // Clear all Android contributors before recomputing any shared player.
+        // Direct USB input has a separate lifetime.
+        for (int i=0; i<inputDeviceContexts.size(); i++) clearSource(inputDeviceContexts.valueAt(i));
+        boolean releaseDefault = defaultContext.inputMap != 0 || defaultContext.mouseEmulationLastInputMap != 0
+                || defaultContext.leftTrigger != 0 || defaultContext.rightTrigger != 0
+                || defaultContext.leftStickX != 0 || defaultContext.leftStickY != 0
+                || defaultContext.rightStickX != 0 || defaultContext.rightStickY != 0;
+        clearSource(defaultContext);
+        for (int i=0; i<inputDeviceContexts.size(); i++) {
+            InputDeviceContext ctx = inputDeviceContexts.valueAt(i);
+            if (ctx.assignedControllerNumber) sendControllerInputPacket(ctx, true);
         }
-
-        // Also reset the default context
-        defaultContext.inputMap = 0;
-        defaultContext.leftTrigger = 0;
-        defaultContext.rightTrigger = 0;
-        defaultContext.leftStickX = 0;
-        defaultContext.leftStickY = 0;
-        defaultContext.rightStickX = 0;
-        defaultContext.rightStickY = 0;
-        sendControllerInputPacket(defaultContext, true);
+        if (releaseDefault && defaultContext.assignedControllerNumber) sendControllerInputPacket(defaultContext, true);
     }
-
 
     /**
      * Cancel the overlay menu hold detection and notify listener.
@@ -2661,6 +2684,7 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
     }
 
     public boolean handleButtonUp(KeyEvent event) {
+        if (!controllerFocus.accepts(event.getEventTime())) return true;
         InputDeviceContext context = getContextForEvent(event);
         if (context == null) {
             return true;
@@ -2936,6 +2960,7 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
     }
 
     public boolean handleButtonDown(KeyEvent event) {
+        if (!controllerFocus.accepts(event.getEventTime())) return true;
         InputDeviceContext context = getContextForEvent(event);
         if (context == null) {
             return true;
@@ -3691,7 +3716,13 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
             // Don't release the controller number, because we will carry it over if it is present.
             // We also want to make sure the change is invisible to the host PC to avoid an add/remove
             // cycle for the gamepad which may break some games.
+            boolean resumeMouse = oldContext.mouseEmulationActive;
+            this.mouseEmulationLastInputMap = oldContext.mouseEmulationLastInputMap;
             oldContext.destroy();
+            if (resumeMouse && !stopped) {
+                this.mouseEmulationActive = true;
+                mainThreadHandler.postDelayed(this.mouseEmulationRunnable, mouseEmulationReportPeriod);
+            }
 
             // Copy over existing controller number state
             this.assignedControllerNumber = oldContext.assignedControllerNumber;

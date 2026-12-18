@@ -216,7 +216,16 @@ public class HostFrameTimelineTest {
         long leadNs = 11 * MS;
         int before = countMissedDisplaySlots(phaseNs, 4 * MS, 0L, leadNs, 0L);
         assertTrue(before > 0);
-        assertEquals(before, countMissedDisplaySlots(phaseNs, 4 * MS, 0L, leadNs, leadNs));
+        // The late frame cannot move earlier. Give the following early frame its own
+        // refresh instead. Check the actual deadline on each frame, not just gap counts.
+        assertEquals(0, countMissedDisplaySlots(phaseNs, 4 * MS, 0L, leadNs, leadNs));
+    }
+
+    @Test
+    public void repeatedCollisionsRecoverWithinTheOriginalJitterBudget() {
+        for (long phase = 6_100_000L; phase <= 6_500_000L; phase += 100_000L) {
+            assertEquals(0, countMissedDisplaySlots(phase, 4 * MS, 0L, 4 * MS, 4 * MS));
+        }
     }
 
     private static int countMissedDisplaySlots(long phaseNs, long ptsVariationNs, long spikeNs,
@@ -233,6 +242,10 @@ public class HostFrameTimelineTest {
             HostFrameTimeline.DisplayTiming timing = new HostFrameTimeline.DisplayTiming(expectedPresent,
                     reportedLeadNs > 0 ? expectedPresent - reportedLeadNs : 0L);
             long target = timeline.onFrameDecoded(pts, decoded, period, timing);
+            assertTrue(target <= pts + 20 * MS + period);
+            if (reportedLeadNs > 0 && spikeNs == 0 && i >= 65) {
+                assertTrue(displaySlot(target, phaseNs, period) * period + phaseNs >= decoded + reportedLeadNs);
+            }
             long slot = displaySlot(Math.max(target, decoded + deadlineLeadNs), phaseNs, period);
             if (i >= 65 && slot > previousSlot + 1) {
                 missed += (int) (slot - previousSlot - 1);

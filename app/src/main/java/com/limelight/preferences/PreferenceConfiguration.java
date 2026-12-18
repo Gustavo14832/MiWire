@@ -300,7 +300,7 @@ public class PreferenceConfiguration {
     public boolean enableHdr;
     public boolean hdrCompatMode;
     public boolean enablePip;
-    public boolean enablePerfOverlay;
+    public volatile boolean enablePerfOverlay;
     public boolean enableLatencyToast;
     public boolean bindAllUsb;
     public boolean usbShare;
@@ -924,7 +924,7 @@ public class PreferenceConfiguration {
             editor.putString(VIDEO_RENDERER_PREF_STRING, "direct");
         }
         if (!prefs.contains(ENABLE_PERF_OVERLAY_STRING)) {
-            editor.putBoolean(ENABLE_PERF_OVERLAY_STRING, true);
+            editor.putBoolean(ENABLE_PERF_OVERLAY_STRING, !BuildConfig.DIRECT_BOX_PROFILE);
         }
         if (!prefs.contains(SPATIAL_DITHERING_PREF_STRING)) {
             editor.putString(SPATIAL_DITHERING_PREF_STRING, "high");

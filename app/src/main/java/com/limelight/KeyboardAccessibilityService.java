@@ -32,6 +32,13 @@ public class KeyboardAccessibilityService extends AccessibilityService {
         int action = event.getAction();
         int keyCode = event.getKeyCode();
 
+        android.view.InputDevice d = event.getDevice();
+        // Keep TV navigation on Android. GAMEPAD alone also occurs on IR remotes.
+        if (d != null && com.limelight.BuildConfig.DIRECT_BOX_PROFILE &&
+                com.limelight.binding.input.BoxInput.tvRemote(d.isVirtual(),
+                        d.supportsSource(android.view.InputDevice.SOURCE_JOYSTICK),
+                        d.getKeyboardType() == android.view.InputDevice.KEYBOARD_TYPE_ALPHABETIC,
+                        d.supportsSource(android.view.InputDevice.SOURCE_DPAD))) return false;
         Game game = Game.instance;
         if (game != null && game.isConnected() && !isSystemKey(keyCode)) {
             if (action == KeyEvent.ACTION_DOWN) {

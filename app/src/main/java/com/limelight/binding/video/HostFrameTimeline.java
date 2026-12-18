@@ -49,6 +49,7 @@ class HostFrameTimeline {
     private long lastPtsNs;
     private long lastRenderTimestampNs;
     private long lastDisplaySlotNs;
+    private long lastCadenceRecoveryNs;
 
     // The start of a stream, when its first frames arrive late (the first keyframe is large):
     // the buffer covers less of the transit times then, so those don't set it
@@ -57,6 +58,17 @@ class HostFrameTimeline {
     private long startNs;
     private boolean warmedUp;
     private final long presentLatencyNs;
+    void reset() {
+        head = count = 0;
+        previousArrivalNs = offsetNs = lastPtsNs = 0L;
+        rejectedRelease();
+    }
+
+    void rejectedRelease() {
+        lastDisplaySlotNs = 0;
+        lastCadenceRecoveryNs = 0;
+        lastRenderTimestampNs = 0;
+    }
 
     // How much of the transit time variation to buffer for (see jni/vulkan/frame_pacer.cpp,
     // which these presets match)
@@ -119,17 +131,18 @@ class HostFrameTimeline {
         }
         lastPtsNs = hostPtsNs;
 
-        boolean first = count == 0;
-        if (first) {
-            startNs = nowNs;
-            warmedUp = false;
-        }
-        boolean warmingUp = nowNs - startNs < WARMUP_NS;
         long cutoffNs = nowNs - windowNs;
         // A long idle period expires the whole window. Skip removing its entries individually.
         if (count > 0 && arrivalNs[(head + count - 1) % CAPACITY] < cutoffNs) {
             count = 0;
         }
+        boolean first = count == 0;
+        if (first) {
+            rejectedRelease();
+            startNs = nowNs;
+            warmedUp = false;
+        }
+        boolean warmingUp = nowNs - startNs < WARMUP_NS;
         while (count > 0 && (count == CAPACITY || arrivalNs[head] < cutoffNs)) {
             int removed = Arrays.binarySearch(sortedTransitNs, 0, count, transitNs[head]);
             System.arraycopy(sortedTransitNs, removed + 1, sortedTransitNs, removed, count - removed - 1);
@@ -189,38 +202,71 @@ class HostFrameTimeline {
                 expectedPresentNs - nowNs <= 4 * cadencePeriodNs &&
                 nowNs - expectedPresentNs <= 2 * cadencePeriodNs) {
             long slotNs = nextDisplaySlot(renderTimestampNs, expectedPresentNs, cadencePeriodNs);
+            long deadlineLeadNs = expectedPresentNs - displayTiming.deadlineNs;
+            boolean validDeadline = displayTiming.deadlineNs > 0 && deadlineLeadNs > 0 &&
+                    deadlineLeadNs <= cadencePeriodNs;
+            // Allow greater source variance only with a fresh, short compositor lead.
+            // Longer leads leave too little time for a safe phase adjustment.
+            // A stable 60.00/59.94 mismatch is clock drift. Leave it to the normal
+            // scheduler instead of gradually pushing frames into later slots.
+            boolean correctJitter = validDeadline && deadlineLeadNs <= cadencePeriodNs / 2 &&
+                    Math.abs(ptsIntervalNs - cadencePeriodNs) > cadencePeriodNs / 16;
+            long toleranceNs = correctJitter ? cadencePeriodNs * 3 / 4 : cadencePeriodNs / 2;
             if (!first && !warmingUp && lastDisplaySlotNs != 0L &&
-                    Math.abs(ptsIntervalNs - cadencePeriodNs) < cadencePeriodNs / 2) {
+                    Math.abs(ptsIntervalNs - cadencePeriodNs) < toleranceNs) {
                 // Project the last slot onto the current phase. The expected presentation
                 // time moves as Android delivers fresh VSYNC callbacks.
                 long nextSlotNs = nextDisplaySlot(lastDisplaySlotNs + cadencePeriodNs / 2,
                         expectedPresentNs, cadencePeriodNs);
                 long candidateNs = nextSlotNs - cadencePeriodNs / 8;
                 long latestNs = hostPtsNs + sortedTransitNs[0] + MIBOX_MAX_JITTER_MARGIN_NS + presentLatencyNs;
+                // Two timestamps can fall just inside the same refresh. Aim inside the
+                // following slot without waiting all the way to its far edge. Require
+                // clearance from the boundary and keep the original latency limits.
+                // Let the phase settle for 250 ms after warmup. Then an early frame
+                // can avoid the first collision without waiting for a missed slot.
+                boolean correctingCollision = nextSlotNs == slotNs + cadencePeriodNs && validDeadline &&
+                        ((correctJitter && nowNs - startNs >= WARMUP_NS + 250_000_000L) ||
+                        (lastCadenceRecoveryNs != 0 && nowNs - lastCadenceRecoveryNs < windowNs));
+                if (correctingCollision) {
+                    long boundedNs = Math.min(latestNs, renderTimestampNs + cadencePeriodNs / 2);
+                    if (boundedNs >= slotNs + DISPLAY_SUBMISSION_MARGIN_NS) {
+                        candidateNs = Math.min(candidateNs, boundedNs);
+                    }
+                }
                 boolean canRecoverSlot = Math.abs(candidateNs - renderTimestampNs) <= cadencePeriodNs / 2 &&
                         candidateNs - nowNs >= cadencePeriodNs / 2;
-                long deadlineLeadNs = expectedPresentNs - displayTiming.deadlineNs;
-                if (!canRecoverSlot && nextSlotNs == slotNs - cadencePeriodNs && displayTiming.deadlineNs > 0 &&
-                        deadlineLeadNs > 0 && deadlineLeadNs <= cadencePeriodNs) {
+                if (!canRecoverSlot && nextSlotNs == slotNs - cadencePeriodNs && validDeadline) {
                     // The timeline gives the app deadline for its preferred slot. Translate
                     // that deadline to the target slot and leave time to hand off the buffer.
                     long displayDeadlineNs = nextSlotNs - deadlineLeadNs - DISPLAY_SUBMISSION_MARGIN_NS;
                     // Only move earlier when the current frame fits and the observed transit
                     // budget still leaves room for the following frames to keep that phase.
-                    long expectedReadyWithReserveNs = hostPtsNs + offsetNs + cadencePeriodNs / 4;
+                    // For a jittered PTS the normal 1/4-period estimate is too pessimistic.
+                    // Retain 1/8 period plus the submission margin and check actual readiness.
+                    long expectedReadyWithReserveNs = hostPtsNs + offsetNs + cadencePeriodNs / (correctJitter ? 8 : 4);
                     canRecoverSlot = Math.max(nowNs, expectedReadyWithReserveNs) <= displayDeadlineNs;
+                }
+                if (validDeadline && nextSlotNs < slotNs &&
+                        nowNs + (correctJitter ? DISPLAY_SUBMISSION_MARGIN_NS : 1L) > nextSlotNs - deadlineLeadNs) {
+                    canRecoverSlot = false;
                 }
                 if (nextSlotNs != slotNs && canRecoverSlot && candidateNs <= latestNs) {
                     // Give this frame its own refresh, leaving room for phase measurement
                     // error. Keep the existing queue budget and avoid scheduling late output.
                     renderTimestampNs = candidateNs;
                     slotNs = nextSlotNs;
+                    if (correctingCollision) lastCadenceRecoveryNs = nowNs;
                 }
+                if (slotNs > nextSlotNs) lastCadenceRecoveryNs = nowNs;
+            } else {
+                lastCadenceRecoveryNs = 0L;
             }
             lastDisplaySlotNs = slotNs;
         } else if (miBoxRecovery && cadencePeriodNs > 0 && !first && !warmingUp &&
                 Math.abs(ptsIntervalNs - cadencePeriodNs) <= cadencePeriodNs / 4) {
             lastDisplaySlotNs = 0L;
+            lastCadenceRecoveryNs = 0L;
             // A small shift around a VSYNC boundary may leave one slot empty and send two
             // buffers to the next slot. Preserve the previous phase when the frame is ready
             // with useful lead time and the correction stays inside the existing jitter cap.
@@ -232,6 +278,7 @@ class HostFrameTimeline {
             }
         } else {
             lastDisplaySlotNs = 0L;
+            lastCadenceRecoveryNs = 0L;
         }
         lastRenderTimestampNs = renderTimestampNs;
         return renderTimestampNs;

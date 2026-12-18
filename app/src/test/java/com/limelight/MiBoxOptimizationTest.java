@@ -98,7 +98,7 @@ public class MiBoxOptimizationTest {
         assertEquals(35000, prefs.getInt("seekbar_bitrate_kbps", 0));
         assertEquals("forceh265", prefs.getString("video_format", ""));
         assertEquals("direct", prefs.getString("video_renderer", ""));
-        assertTrue(PreferenceConfiguration.readPreferences(context).enablePerfOverlay);
+        assertEquals(!BuildConfig.DIRECT_BOX_PROFILE, PreferenceConfiguration.readPreferences(context).enablePerfOverlay);
         assertFalse(PreferenceConfiguration.readPreferences(context).enablePerfOverlayLite);
         assertEquals("high", prefs.getString("spatial_dithering", ""));
         assertEquals("balanced", prefs.getString("vulkan_sharpening", ""));
@@ -296,6 +296,15 @@ public class MiBoxOptimizationTest {
 
         assertTrue(MediaCodecHelper.shouldSkipPostStartLowLatency("c2.amlogic.hevc.decoder"));
         assertFalse(MediaCodecHelper.shouldSkipPostStartLowLatency("c2.qti.hevc.decoder"));
+    }
+
+    @Test
+    public void badMouseSampleDoesNotPoisonSubsequentEvents() {
+        Game.SubpixelMouseAccumulator acc = new Game.SubpixelMouseAccumulator();
+        assertEquals(0, acc.consumeX(Float.NaN));
+        assertEquals(0, acc.consumeY(Float.POSITIVE_INFINITY));
+        assertEquals(3, acc.consumeX(3));
+        assertEquals(-3, acc.consumeY(-3));
     }
 
     @Test
@@ -715,13 +724,26 @@ public class MiBoxOptimizationTest {
     }
 
     @Test
-    public void ghostOverlayActiveOnlyOnTvWhenOverlayHiddenAndTogglesTextWithoutStatsWork() {
-        assertTrue(Game.isGhostOverlayActive(true, false, false));
-        assertTrue(Game.isGhostOverlayActive(true, true, true));
-        assertFalse(Game.isGhostOverlayActive(true, true, false));
-        assertFalse(Game.isGhostOverlayActive(false, false, false));
-        assertFalse(Game.ghostOverlayText(false).equals(Game.ghostOverlayText(true)));
-        assertEquals(Game.ghostOverlayText(false).length(), Game.ghostOverlayText(true).length());
+    public void hiddenTvHudStaysGoneAcrossStatsCallbacksAndPictureInPicture() {
+        Game game = org.robolectric.Robolectric.buildActivity(Game.class).get();
+        PreferenceConfiguration cfg = new PreferenceConfiguration();
+        android.widget.TextView hud = new android.widget.TextView(game);
+        hud.setLayoutParams(new FrameLayout.LayoutParams(-2, -2));
+        org.robolectric.util.ReflectionHelpers.setField(game, "prefConfig", cfg);
+        org.robolectric.util.ReflectionHelpers.setField(game, "isAndroidTV", true);
+        org.robolectric.util.ReflectionHelpers.setField(game, "performanceOverlayView", hud);
+        for (boolean enabled : new boolean[] {false, true, false, true}) {
+            cfg.enablePerfOverlay = enabled;
+            org.robolectric.util.ReflectionHelpers.callInstanceMethod(game, "updatePerformanceOverlayVisibility");
+            game.onPerfUpdate("60 FPS");
+            assertEquals(enabled ? View.VISIBLE : View.GONE, hud.getVisibility());
+            assertEquals(enabled ? "60 FPS" : "", hud.getText().toString());
+        }
+        org.robolectric.util.ReflectionHelpers.setField(game, "isHidingOverlays", true);
+        org.robolectric.util.ReflectionHelpers.callInstanceMethod(game, "updatePerformanceOverlayVisibility");
+        game.onPerfUpdate("stale");
+        assertEquals(View.GONE, hud.getVisibility());
+        assertEquals("", hud.getText().toString());
     }
 
     @Test

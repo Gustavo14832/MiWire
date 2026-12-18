@@ -507,6 +507,7 @@ public class ComputerManagerService extends Service {
 
         // Remove it from the database
         dbManager.deleteComputer(computer);
+        BoxRoutes.clear(this, computer.uuid);
 
         synchronized (pollingTuples) {
             // Remove the computer from the computer list
@@ -695,6 +696,23 @@ public class ComputerManagerService extends Service {
             ipv6Info.interrupt();
         }
 
+        if (com.limelight.BuildConfig.DIRECT_BOX_PROFILE && details.serverCert != null && details.uuid != null) {
+            for (ComputerDetails.AddressTuple route : BoxRoutes.read(this, details.uuid)) {
+                if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+                if (!uniqueAddresses.add(route)) continue;
+                try {
+                    NvHTTP candidate = new NvHTTP(route, 0, idManager.getUniqueId(), details.serverCert,
+                            PlatformBinding.getCryptoProvider(this));
+                    ComputerDetails reply = candidate.getRememberedHost();
+                    if (details.uuid.equals(reply.uuid) && reply.pairState == PairingManager.PairState.PAIRED) {
+                        reply.activeAddress = route;
+                        return reply;
+                    }
+                } catch (IOException | XmlPullParserException | IllegalArgumentException ignored) {
+                    // A stale route cannot change pairing or supersede normal discovery.
+                }
+            }
+        }
         return null;
     }
 

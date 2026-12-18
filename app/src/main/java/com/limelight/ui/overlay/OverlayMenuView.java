@@ -81,6 +81,7 @@ public class OverlayMenuView extends LinearLayout {
         void onShowServerCommands();
         void onToggleFullKeyboard();
         void onChangeBitrate();
+        default void onBoxDiagnostics() {}
         // Sends the PC cursor toggle once, for a cursor that ended up the wrong way round
         void onFixHostCursor();
 
@@ -251,6 +252,7 @@ public class OverlayMenuView extends LinearLayout {
     private static final int ACTION_SERVER_COMMANDS = 18;
     private static final int ACTION_FULL_KEYBOARD = 19;
     private static final int ACTION_MONITORS = 20;
+    private static final int ACTION_BOX_DIAGNOSTICS = 26;
     private static final int ACTION_BITRATE = 21;
     private static final int ACTION_FIX_HOST_CURSOR = 22;
     private static final int ACTION_BRIGHTNESS = 23;
@@ -546,6 +548,8 @@ public class OverlayMenuView extends LinearLayout {
                 getContext().getString(R.string.overlay_menu_mouse_emulation), ACTION_TOGGLE_MOUSE_EMULATION, TOGGLE_MOUSE_EMULATION);
             addTile(R.drawable.ic_overlay_perf,
                 getContext().getString(R.string.overlay_menu_toggle_stats), ACTION_TOGGLE_STATS, TOGGLE_STATS);
+            if (com.limelight.BuildConfig.DIRECT_BOX_PROFILE)
+                addTile(R.drawable.ic_overlay_perf, getContext().getString(R.string.box_diagnostics), ACTION_BOX_DIAGNOSTICS);
             addTile(R.drawable.ic_overlay_guide,
                 getContext().getString(R.string.overlay_menu_guide), ACTION_SEND_GUIDE);
             addTile(R.drawable.ic_overlay_key_press,
@@ -1108,6 +1112,10 @@ public class OverlayMenuView extends LinearLayout {
             } else if (action == ACTION_FIX_HOST_CURSOR) {
                 actionListener.onFixHostCursor();
                 shouldCloseMenu = true;
+            } else if (action == ACTION_BOX_DIAGNOSTICS) {
+                closeMenu();
+                actionListener.onBoxDiagnostics();
+                return;
             } else if (action == ACTION_BITRATE) {
                 // The bitrate picker is a dialog; close the menu behind it
                 closeMenu();

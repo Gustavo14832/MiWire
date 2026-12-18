@@ -12,6 +12,72 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+## [MiWire Box GLES 340](release/box-gles-vsync/RELEASE-340.md) — 2026-12-17
+
+The Overwatch test used 60 Hz recovery enabled for the session and adaptive reserve disabled.
+
+### MiWire Box GLES 340 (2026-12-17)
+- Refine Mi Box Direct presentation for uneven host timestamps when Android
+  supplies a fresh deadline with a short compositor lead. Preserve the existing
+  jitter cap, fallback scheduling, HEVC profile and optional reserve setting.
+  Reset transit history after a codec restart or a fully expired window.
+- Move successful output diagnostics past release. Use a contiguous 4096-frame
+  ring, stream CSV in bounded batches and avoid identical overlay text updates.
+- Release pointer buttons on lost focus and cancelled input. Ignore non-finite
+  relative motion and preserve fractional progress.
+- On an audio output failure retry only the unwritten tail once, if the rebuilt
+  output is ready and the queue still fits the configured latency budget.
+- In a separate synthetic timing sweep, skipped refresh slots fell from 3872
+  to 3446 across 4713696 observations. These figures describe the model only.
+  No physical playback or XEQ validation was performed on the Mi Box.
+
+### MiWire Box GLES 339 (2026-12-17)
+- Keep the 338 Box application ID, ARMv7 libraries, signing identity and HEVC
+  Direct defaults. Derive the CSV name from the installed version.
+- Use nearest-rank P50/P95/P99, retain long stalls in arrival and presentation
+  statistics and reset gap tracking when detailed diagnostics are disabled.
+  Count frame zero, repeated headers and 32-bit wrap correctly. Keep client
+  assembly time in microseconds until the final average.
+- Check codec capacity before writing headers, fused keyframes and replayed
+  parameter sets. Bound SPS parsing to the valid data. Recover the Box decoder
+  timeline after a confirmed backwards source timestamp jump.
+- Track pending connections and serialize ownership of the native bridge.
+  Cancel delayed capture and keep-alive callbacks on exit. Clear Android
+  controller sources together before merging with independent USB input.
+- Close effects sessions and release audio tracks once. Isolate VBAN buffers
+  and sockets across close/reopen without blocking the capture thread.
+- Validation details and limitations are in the 339 review report. Hardware
+  playback, controller response and reconnection still need a Mi Box run.
+
+### MiWire Box GLES 338 (2026-12-17)
+- Preserve the 337 package, HEVC Direct profile and signing identity. Count decoder
+  outputs separately and show actual releases in the compact overlay.
+- Add a local, bounded 4096-frame CSV diagnostic and surface timing opt-in, inspired
+  by MoreOrLessSoftware/Moonlight X 00c1997 and f02c70d. No automatic uploads.
+- Adapt qiin2333/moonlight-vplus #995 and #1057 to timed Direct releases. Both
+  recovery and the temporary reserve are opt-in. Reset on mode change.
+- Correct unsigned trigger pressure, signed axes, shared player removal, focus
+  changes and pointer capture. Credits to qiin2333 #1034, Yundi339 #1059,
+  derflacco bfdadbb and ThrowStuff (Artemide #41 and #43).
+- Remember up to three connected routes per PC. Credit Hikari0618 in Axixi
+  670e6ee, 910e6c0 and 134771c, and qiin2333 #983.
+- Diagnose output starvation, recover dead AudioTrack outputs with the same
+  PCM format and reopen effects. Optional short Xbox reads inspired by 871052165
+  (Axixi #85). These changes require physical Android TV validation.
+
+
+- Box GLES 337 keeps the 336 application ID and signing configuration. At 1080p60
+  with Direct and Mi Box pacing, use the native decoder input thread so codec waits
+  do not block UDP reads. Probe for the next buffer without waiting. The full
+  overlay measures Surface callback FPS and keeps the interval percentiles. Run
+  its formatting and traffic sampling off the video threads.
+- Preserve the frame interval across a wrap of the 90 kHz RTP clock in Box mode.
+- After a missed refresh, separate colliding timestamps within the existing
+  scheduling budget when Android supplies a valid display deadline. This can
+  move an early frame to the next refresh. Hardware results are still unverified.
+
+- Stop periodic corner redraws during streaming. The Box test build starts with statistics hidden and lets you turn them on from the menu.
+
 - The 335 direct Box APK updates 333 in place. On first launch its TV profile sets
   1080p60 HEVC, 80 Mb/s (or a higher saved value), Mi Box pacing and relative mouse at 100%.
   Later edits are retained. The system keeps control of accessibility authorization.

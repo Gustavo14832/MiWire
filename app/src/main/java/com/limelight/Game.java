@@ -137,6 +137,19 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         OnSystemUiVisibilityChangeListener, GameGestures, StreamView.InputCallbacks,
         PerfOverlayListener, UsbDriverService.UsbDriverStateListener, View.OnKeyListener {
     private int lastButtonState = 0;
+    private final MouseButtons pointerButtons = new MouseButtons(this::sendPointerButton);
+
+    private void sendPointerButton(byte button, boolean pressed) {
+        if (pressed) conn.sendMouseButtonDown(button);
+        else conn.sendMouseButtonUp(button);
+    }
+
+    private void clearPointerState() {
+        if (connected) pointerButtons.release();
+        lastButtonState = 0;
+        mouseDeltaAccumulator.reset();
+        mouseDispatchStats.clear();
+    }
 
     // Only 2 touches are supported
     private final TouchContext[] touchContextMap = new TouchContext[2];
@@ -269,47 +282,12 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
     };
 
-    // UI Keep-Alive Pulse: On Android TV (Amlogic S905X5M), if the view hierarchy has no redraw operations
-    // (e.g. stats overlay hidden), the kernel CPU governor lowers clocks and SurfaceFlinger desyncs
-    // Vulkan VSync presentation, causing micro-stutters and frame skips (which disappear when the
-    // perf overlay is visible). This ultra-lightweight heartbeat pulses the UI layer once a second to keep the SoC alert and compositor locked.
-    private static final int UI_KEEP_ALIVE_INTERVAL_MS = 1000;
-    private View uiKeepAliveView;
-    private boolean uiKeepAliveFlip = false;
-    private final Handler uiKeepAliveHandler = new Handler(android.os.Looper.getMainLooper());
-
-    static boolean isGhostOverlayActive(boolean isTv, boolean enablePerfOverlay, boolean hidingOverlays) {
-        return isTv && (!enablePerfOverlay || hidingOverlays);
-    }
-
-    static String ghostOverlayText(boolean flip) {
-        return flip ? "00\n00" : "00\n01";
-    }
-
-    private final Runnable uiKeepAlivePulse = new Runnable() {
-        @Override
-        public void run() {
-            if (connected && !isFinishing()) {
-                uiKeepAliveFlip = !uiKeepAliveFlip;
-                if (uiKeepAliveView != null) {
-                    // Use non-zero effective alpha (0x02 * 0.6/1.0 = 1..2/255) so HWUI/HWC does not cull it
-                    uiKeepAliveView.setAlpha(uiKeepAliveFlip ? 0.6f : 1.0f);
-                }
-                if (performanceOverlayView != null && prefConfig != null &&
-                        isGhostOverlayActive(isAndroidTV, prefConfig.enablePerfOverlay, isHidingOverlays)) {
-                    // Lightweight 1 Hz dirty UI buffer with fixed-width monospace text keeps Amlogic HWC locked
-                    // without locking VulkanRenderer::mutex_ or sorting 512 samples on VideoDec.
-                    performanceOverlayView.setText(ghostOverlayText(uiKeepAliveFlip));
-                }
-                uiKeepAliveHandler.postDelayed(this, UI_KEEP_ALIVE_INTERVAL_MS);
-            }
-        }
-    };
-
     private boolean isImeVisible = false;
     private boolean isAndroidTV = false;
 
     private MediaCodecDecoderRenderer decoderRenderer;
+    private AndroidAudioRenderer boxAudio;
+    private int usbBaseline;
     private MicrophoneCaptureManager microphoneCaptureManager;
     // The encrypted microphone's problems already told this stream
     private final java.util.Set<Integer> micStatusesShown = new java.util.HashSet<>();
@@ -728,11 +706,6 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             );
         }
 
-        uiKeepAliveView = findViewById(R.id.uiKeepAliveView);
-        if (uiKeepAliveView != null) {
-            uiKeepAliveView.setBackgroundColor(0x02000000);
-            uiKeepAliveView.setAlpha(1.0f);
-        }
         notificationOverlayView = findViewById(R.id.notificationOverlay);
 
         performanceOverlayView = findViewById(R.id.performanceOverlay);
@@ -865,7 +838,6 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             getWindow().setColorMode(android.content.pm.ActivityInfo.COLOR_MODE_DEFAULT);
         }
 
-        // Initialize performance stats overlay or Ghost Overlay Mode on TV
         updatePerformanceOverlayVisibility();
 
         decoderRenderer = new MediaCodecDecoderRenderer(
@@ -1353,6 +1325,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
+        if (!hasFocus) clearPointerState();
+        if (controllerHandler != null && connected) controllerHandler.windowFocus(hasFocus);
 
         // We can't guarantee the state of modifiers keys which may have
         // lifted while focus was not on us. Clear the modifier state.
@@ -1360,7 +1334,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
         // With Android native pointer capture, capture is lost when focus is lost,
         // so it must be requested again when focus is regained.
-        inputCaptureProvider.onWindowFocusChanged(hasFocus);
+        if (inputCaptureProvider != null) inputCaptureProvider.onWindowFocusChanged(hasFocus);
 
         // Automatic clipboard sync (from Artemide): coming back sends this device's clipboard to
         // the PC; leaving copies the PC's clipboard here so it can be pasted in other apps
@@ -1421,6 +1395,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         private float remainderY;
 
         short consumeX(float deltaX) {
+            if (Float.isNaN(deltaX) || Float.isInfinite(deltaX)) return 0;
             float total = Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, remainderX + deltaX));
             short whole = (short) total;
             remainderX = total - whole;
@@ -1428,6 +1403,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
 
         short consumeY(float deltaY) {
+            if (Float.isNaN(deltaY) || Float.isInfinite(deltaY)) return 0;
             float total = Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, remainderY + deltaY));
             short whole = (short) total;
             remainderY = total - whole;
@@ -1729,7 +1705,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     @Override
     protected void onDestroy() {
-        uiKeepAliveHandler.removeCallbacks(uiKeepAlivePulse);
+        clearSessionCallbacks();
         unregisterThermalStatusListener();
         stopMicrophoneCapture();
         stopUsbSharing(UsbShareTunnel.END_CLOSING);
@@ -1737,6 +1713,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             instance = null;
         }
 
+        com.limelight.binding.input.driver.AbstractXboxController.shortUsbPoll = false;
         super.onDestroy();
 
         // Unregister broadcast receiver
@@ -1780,7 +1757,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
 
         // Destroy the capture provider
-        inputCaptureProvider.destroy();
+        if (inputCaptureProvider != null) inputCaptureProvider.destroy();
     }
 
     @Override
@@ -1809,7 +1786,6 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
 
         if (isFinishing()) {
-            uiKeepAliveHandler.removeCallbacks(uiKeepAlivePulse);
 
             // Stop any further input device notifications before we lose focus (and pointer capture)
             if (controllerHandler != null) {
@@ -1898,7 +1874,12 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         finish();
     }
 
+    private final Runnable captureAfterConnect = () -> {
+        if (connected && grabbedInput && !isFinishing() && !isDestroyed()) setInputGrabState(true);
+    };
+
     private void setInputGrabState(boolean grab) {
+        if (inputCaptureProvider == null) return;
         // Grab/ungrab the mouse cursor
         if (grab) {
             inputCaptureProvider.enableCapture();
@@ -1911,8 +1892,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
         else {
             inputCaptureProvider.disableCapture();
-            mouseDeltaAccumulator.reset();
-            mouseDispatchStats.clear();
+            clearPointerState();
         }
 
         // Grab/ungrab system keyboard shortcuts
@@ -2666,7 +2646,6 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                     eventSource == 12290) // 12290 = Samsung DeX mode desktop mouse
             {
                 int buttonState = event.getButtonState();
-                int changedButtons = buttonState ^ lastButtonState;
 
                 // The DeX touchpad on the Fold 4 sends proper right click events using BUTTON_SECONDARY,
                 // but doesn't send BUTTON_PRIMARY for a regular click. Instead it sends ACTION_DOWN/UP,
@@ -2684,11 +2663,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                         buttonState |= (lastButtonState & MotionEvent.BUTTON_PRIMARY);
                     }
 
-                    changedButtons = buttonState ^ lastButtonState;
                 }
 
                 // Ignore mouse input if we're not capturing from our input source
-                if (!inputCaptureProvider.isCapturingActive()) {
+                if (inputCaptureProvider == null || !inputCaptureProvider.isCapturingActive()) {
                     // We return true here because otherwise the events may end up causing
                     // Android to synthesize d-pad events.
                     return true;
@@ -2757,54 +2735,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                     conn.sendMouseHighResHScroll((short)(event.getAxisValue(MotionEvent.AXIS_HSCROLL) * 120));
                 }
 
-                if ((changedButtons & MotionEvent.BUTTON_PRIMARY) != 0) {
-                    if ((buttonState & MotionEvent.BUTTON_PRIMARY) != 0) {
-                        conn.sendMouseButtonDown(MouseButtonPacket.BUTTON_LEFT);
-                    }
-                    else {
-                        conn.sendMouseButtonUp(MouseButtonPacket.BUTTON_LEFT);
-                    }
-                }
-
-                // Mouse secondary or stylus primary is right click (stylus down is left click)
-                if ((changedButtons & (MotionEvent.BUTTON_SECONDARY | MotionEvent.BUTTON_STYLUS_PRIMARY)) != 0) {
-                    if ((buttonState & (MotionEvent.BUTTON_SECONDARY | MotionEvent.BUTTON_STYLUS_PRIMARY)) != 0) {
-                        conn.sendMouseButtonDown(MouseButtonPacket.BUTTON_RIGHT);
-                    }
-                    else {
-                        conn.sendMouseButtonUp(MouseButtonPacket.BUTTON_RIGHT);
-                    }
-                }
-
-                // Mouse tertiary or stylus secondary is middle click
-                if ((changedButtons & (MotionEvent.BUTTON_TERTIARY | MotionEvent.BUTTON_STYLUS_SECONDARY)) != 0) {
-                    if ((buttonState & (MotionEvent.BUTTON_TERTIARY | MotionEvent.BUTTON_STYLUS_SECONDARY)) != 0) {
-                        conn.sendMouseButtonDown(MouseButtonPacket.BUTTON_MIDDLE);
-                    }
-                    else {
-                        conn.sendMouseButtonUp(MouseButtonPacket.BUTTON_MIDDLE);
-                    }
-                }
-
-                if (prefConfig.mouseNavButtons) {
-                    if ((changedButtons & MotionEvent.BUTTON_BACK) != 0) {
-                        if ((buttonState & MotionEvent.BUTTON_BACK) != 0) {
-                            conn.sendMouseButtonDown(MouseButtonPacket.BUTTON_X1);
-                        }
-                        else {
-                            conn.sendMouseButtonUp(MouseButtonPacket.BUTTON_X1);
-                        }
-                    }
-
-                    if ((changedButtons & MotionEvent.BUTTON_FORWARD) != 0) {
-                        if ((buttonState & MotionEvent.BUTTON_FORWARD) != 0) {
-                            conn.sendMouseButtonDown(MouseButtonPacket.BUTTON_X2);
-                        }
-                        else {
-                            conn.sendMouseButtonUp(MouseButtonPacket.BUTTON_X2);
-                        }
-                    }
-                }
+                if (event.getActionMasked() == MotionEvent.ACTION_CANCEL) buttonState = 0;
+                pointerButtons.update(buttonState, prefConfig.mouseNavButtons);
 
                 // Handle stylus presses
                 if (event.getPointerCount() == 1 && event.getActionIndex() == 0) {
@@ -3378,7 +3310,18 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
     }
 
+    private void clearSessionCallbacks() {
+        keepAliveHandler.removeCallbacks(captureAfterConnect);
+        keepAliveHandler.removeCallbacks(keepAlivePing);
+        if (refreshMeter != null) {
+            refreshMeter.cancel();
+            refreshMeter = null;
+            attemptedConnection = false;
+        }
+    }
+
     private void stopConnection() {
+        clearSessionCallbacks();
         stopMicrophoneCapture();
         // A shared USB device goes back to the phone when the stream ends, however it ends
         stopUsbSharing(UsbShareTunnel.END_STREAM_ENDED);
@@ -3453,6 +3396,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         runOnUiThread(new Runnable() {
             @Override
             public void run() {
+                if (isFinishing() || isDestroyed()) return;
                 if (spinner != null) {
                     spinner.dismiss();
                     spinner = null;
@@ -3494,6 +3438,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         runOnUiThread(new Runnable() {
             @Override
             public void run() {
+                if (isFinishing() || isDestroyed()) return;
                 // The link is gone, so a hidden PC cursor is shown at the next connection
                 hostCursor.onConnectionLost(errorCode);
 
@@ -3581,6 +3526,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         runOnUiThread(new Runnable() {
             @Override
             public void run() {
+                if (!connecting || isFinishing() || isDestroyed()) return;
                 if (spinner != null) {
                     spinner.dismiss();
                     spinner = null;
@@ -3588,6 +3534,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
                 connected = true;
                 connecting = false;
+                if (BuildConfig.DIRECT_BOX_PROFILE && getIntent().getByteArrayExtra(EXTRA_SERVER_CERT) != null)
+                    com.limelight.computers.BoxRoutes.save(Game.this, getIntent().getStringExtra(EXTRA_PC_UUID),
+                            getIntent().getStringExtra(EXTRA_HOST), getIntent().getIntExtra(EXTRA_PORT, NvHTTP.DEFAULT_HTTP_PORT));
                 updatePipAutoEnter();
 
                 // Hide the mouse cursor now after a short delay.
@@ -3595,13 +3544,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 // when the spinner gets displayed. On Android Q, even now
                 // is too early to capture. We will delay a second to allow
                 // the spinner to dismiss before capturing.
-                Handler h = new Handler();
-                h.postDelayed(new Runnable() {
-                    @Override
-                    public void run() {
-                        setInputGrabState(true);
-                    }
-                }, 500);
+                keepAliveHandler.postDelayed(captureAfterConnect, 500);
 
                 // Keep the display on
                 getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -3609,8 +3552,6 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && shouldEnableSustainedPerformance(prefConfig)) {
                     getWindow().setSustainedPerformanceMode(true);
                 }
-                uiKeepAliveHandler.removeCallbacks(uiKeepAlivePulse);
-                uiKeepAliveHandler.postDelayed(uiKeepAlivePulse, UI_KEEP_ALIVE_INTERVAL_MS);
 
                 // Update GameManager state to indicate we're in game
                 UiHelper.notifyStreamConnected(Game.this);
@@ -3824,9 +3765,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         AudioHaptics audioHaptics = prefConfig.audioHapticsOutputs != 0 ?
                 new AudioHaptics(Game.this, prefConfig.audioHapticsOutputs,
                         prefConfig.audioHapticsIntensity, this::audioHapticsRumble) : null;
-        conn.start(new AndroidAudioRenderer(Game.this, prefConfig.enableAudioFx, audioHaptics,
-                        prefConfig.maxPendingAudioMs, prefConfig.preferFloatPcmAudio),
-                decoderRenderer, Game.this);
+        boxAudio = new AndroidAudioRenderer(Game.this, prefConfig.enableAudioFx, audioHaptics,
+                        prefConfig.maxPendingAudioMs, prefConfig.preferFloatPcmAudio);
+        usbBaseline = com.limelight.binding.input.driver.AbstractXboxController.slowReads.get();
+        connecting = true;
+        conn.start(boxAudio, decoderRenderer, Game.this);
     }
 
     @Override
@@ -3887,7 +3830,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             // Let the decoder know immediately that the surface is gone
             decoderRenderer.prepareForStop();
 
-            if (connected) {
+            if (connecting || connected) {
                 stopConnection();
             }
         }
@@ -3995,7 +3938,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                         }
                     }
                     mouseDispatchStats.clear();
-                    performanceOverlayView.setText(details);
+                    if (!android.text.TextUtils.equals(performanceOverlayView.getText(), details)) {
+                        performanceOverlayView.setText(details);
+                    }
                 }
             }
         });
@@ -4070,6 +4015,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                     stopConnection();
                     finish();
                 }), null);
+            }
+
+            @Override
+            public void onBoxDiagnostics() {
+                showBoxDiagnostics();
             }
 
             @Override
@@ -4223,6 +4173,99 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     // Changes the bitrate mid-stream through the menu; made the first time the picker opens
     private BitrateChanger bitrateChanger;
 
+    private void showBoxDiagnostics() {
+        MediaCodecDecoderRenderer renderer = decoderRenderer;
+        if (renderer == null || renderer.trace() == null) {
+            showToastOnUiThread(getString(R.string.box_unavailable));
+            return;
+        }
+        long[] counts = renderer.trace().counts();
+        int[] a = boxAudio == null ? new int[4] : boxAudio.health();
+        String route = getIntent().getStringExtra(EXTRA_HOST) + ":" +
+                getIntent().getIntExtra(EXTRA_PORT, NvHTTP.DEFAULT_HTTP_PORT);
+        float hz = renderer.boxHz();
+        android.graphics.Rect rect = streamView.getHolder().getSurfaceFrame();
+        String geometry = rect.width() + "x" + rect.height();
+        if (Math.abs(hz - 60f) > 0.11f || rect.width() != 1920 || rect.height() != 1080)
+            geometry += "  " + getString(R.string.box_mode);
+        int fec = streamConfig.getFecPercentage();
+        geometry += "  /  FEC " + (fec < 0 ? "Auto" : fec + "%");
+        String status = getString(R.string.box_status, route, hz, geometry,
+                counts[0], counts[1], counts[2], counts[3], a[0], a[1], a[2], a[3],
+                com.limelight.binding.input.driver.AbstractXboxController.slowReads.get() - usbBaseline);
+        String[] labels = {getString(R.string.box_surface), getString(R.string.box_recovery),
+                getString(R.string.box_reserve), getString(R.string.box_usb)};
+        boolean[] flags = {renderer.tracingSurface(), renderer.boxRecovery(), renderer.boxReserve(),
+                com.limelight.binding.input.driver.AbstractXboxController.shortUsbPoll};
+        TextView title = new TextView(this);
+        title.setPadding(32, 16, 32, 12);
+        title.setText(status);
+        title.setTextSize(15);
+        new AlertDialog.Builder(this).setCustomTitle(title)
+                .setMultiChoiceItems(labels, flags, (d, index, enabled) -> {
+                    switch (index) {
+                        case 0: renderer.traceSurface(enabled); break;
+                        case 1: renderer.boxRecovery(enabled); break;
+                        case 2: renderer.boxReserve(enabled); break;
+                        case 3: com.limelight.binding.input.driver.AbstractXboxController.shortUsbPoll = enabled; break;
+                    }
+                })
+                .setPositiveButton(R.string.box_csv, (d,w) -> exportBoxTrace(renderer.trace()))
+                .setNeutralButton(R.string.box_routes, (d,w) -> showBoxRoutes())
+                .setNegativeButton(android.R.string.ok, null).show();
+    }
+
+    private void showBoxRoutes() {
+        String id = getIntent().getStringExtra(EXTRA_PC_UUID);
+        StringBuilder routes = new StringBuilder();
+        for (ComputerDetails.AddressTuple r : com.limelight.computers.BoxRoutes.read(this,id))
+            routes.append(r.address).append("  /  ").append(r.port).append('\n');
+        new AlertDialog.Builder(this).setTitle(R.string.box_routes)
+                .setMessage(routes.length() == 0 ? getString(R.string.box_empty) : routes.toString())
+                .setNegativeButton(android.R.string.cancel,null)
+                .setPositiveButton(R.string.box_clear, (d,w) -> com.limelight.computers.BoxRoutes.clear(this,id)).show();
+    }
+
+    private void exportBoxTrace(com.limelight.binding.video.BoxTrace trace) {
+        new Thread(() -> {
+            android.net.Uri file = null;
+            android.content.ContentResolver resolver = getContentResolver();
+            try {
+                String name = "MiWire-" + BuildConfig.VERSION_CODE + "-" + System.currentTimeMillis() + ".csv";
+                String location;
+                if (Build.VERSION.SDK_INT >= 29) {
+                    android.content.ContentValues meta = new android.content.ContentValues();
+                    meta.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, name);
+                    meta.put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "text/csv");
+                    meta.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1);
+                    file = resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, meta);
+                    if (file == null) throw new java.io.IOException();
+                    try (java.io.OutputStream out = resolver.openOutputStream(file)) {
+                        if (out == null) throw new java.io.IOException();
+                        trace.writeCsv(out);
+                    }
+                    meta.clear();
+                    meta.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0);
+                    if (resolver.update(file, meta, null, null) != 1) throw new java.io.IOException();
+                    file = null;
+                    location = "Download/" + name;
+                } else {
+                    java.io.File target = new java.io.File(getFilesDir(), name);
+                    try (java.io.FileOutputStream out = new java.io.FileOutputStream(target)) {
+                        trace.writeCsv(out);
+                    }
+                    location = target.getAbsolutePath();
+                }
+                showToastOnUiThread(getString(R.string.box_saved, location));
+            } catch (Exception error) {
+                if (file != null) {
+                    try { resolver.delete(file,null,null); } catch (RuntimeException ignored) {}
+                }
+                showToastOnUiThread(getString(R.string.box_failed));
+            }
+        }, "MiWire-CSV").start();
+    }
+
     /**
      * Change the bitrate without reconnecting (Moonlight V+ feature, Vibepollo's /bitrate). The
      * host may clamp the choice to its own maximum, so the applied value is shown.
@@ -4285,14 +4328,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         performanceOverlayView.setSingleLine(true);
     }
 
-    /**
-     * Updates the performance overlay visibility and styling.
-     * On Android TV (Amlogic), when the user turns off the stats overlay, instead of setting
-     * View.GONE (which triggers Amlogic HWC power-saving bypass and leads to frame skips),
-     * we enter Ghost Overlay Mode: keep the view View.VISIBLE with 1/255 alpha (0x01000000).
-     * This keeps SurfaceFlinger / HWUI continuous multi-plane 60Hz compositing active while
-     * remaining 100% invisible to human eyes on the TV.
-     */
+    // A hidden HUD must not keep a translucent layer or a recurring UI timer alive.
     private void updatePerformanceOverlayVisibility() {
         if (performanceOverlayView == null) {
             return;
@@ -4301,11 +4337,6 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         final boolean userWantsOverlay = prefConfig.enablePerfOverlay && !isHidingOverlays;
 
         if (userWantsOverlay) {
-            CharSequence curText = performanceOverlayView.getText();
-            if (curText != null && (ghostOverlayText(false).equals(curText.toString()) ||
-                    ghostOverlayText(true).equals(curText.toString()))) {
-                performanceOverlayView.setText("...");
-            }
             performanceOverlayView.setVisibility(View.VISIBLE);
             if (prefConfig.enablePerfOverlayLite) {
                 styleLitePerformanceOverlay();
@@ -4325,17 +4356,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 performanceOverlayView.setTextColor(0xFFF7F3ED);
             }
         } else {
-            if (isAndroidTV) {
-                // Ghost Overlay Mode: keep a real 1/255 alpha UI layer & lightweight 1 Hz redraw active
-                // so Amlogic HWC stays in continuous multi-plane compositing without stats CPU/mutex churn.
-                performanceOverlayView.setVisibility(View.VISIBLE);
-                performanceOverlayView.setTextColor(0x01000000);
-                performanceOverlayView.setBackgroundColor(0x01000000);
-                performanceOverlayView.setSingleLine(false);
-                performanceOverlayView.setText(ghostOverlayText(uiKeepAliveFlip));
-            } else {
-                performanceOverlayView.setVisibility(View.GONE);
-            }
+            performanceOverlayView.setVisibility(View.GONE);
+            performanceOverlayView.setText("");
+            mouseDispatchStats.clear();
         }
     }
 

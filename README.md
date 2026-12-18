@@ -1,5 +1,14 @@
 # ![MiWire · Streaming de jogos no Android TV](docs/images/title.svg)
 
+## MiWire Box GLES 340 · 1080p60
+
+[Baixar o APK ARMv7 da 340](release/box-gles-vsync/MiWire-Box-GLES-340-ARMv7.apk) · [Configuração validada, mudanças e assinatura](release/box-gles-vsync/RELEASE-340.md)
+
+Na Mi Box S de 3ª geração, ative **Testar recuperação a 60 Hz** no diagnóstico do menu rápido a cada sessão. Mantenha a reserva adaptativa desligada. Essa foi a configuração testada no Overwatch. O APK desta branch atualiza a série GLES 337–339.
+
+## Edição geral do projeto
+
+
 Jogue na TV usando o PC que você já tem. O computador executa o jogo, e o **MiWire** recebe o vídeo e o áudio na Box e devolve os comandos do mouse, do teclado ou do controle. Este cliente da família Moonlight foi adaptado para a **Xiaomi TV Box S de 3ª geração**, com um perfil dedicado a jogos em **1080p a 60 quadros por segundo**.
 
 **[Baixar para a Mi Box · ARMv7a][apk-box]**　·　[Baixar o APK universal][apk-universal]　·　[Notas da versão 0.4.0][release]
