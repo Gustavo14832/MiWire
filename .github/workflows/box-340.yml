@@ -1,0 +1,33 @@
+name: Publish the verified MiWire Box GLES 340
+on:
+  push:
+    branches: ['release/box-340']
+    paths: ['.github/workflows/box-340.yml']
+
+permissions:
+  contents: write
+
+concurrency: miwire-box-340-release
+
+jobs:
+  publish:
+    if: github.repository == 'Gustavo14832/MiWire'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: release/box-gles-vsync
+      - name: Verify and publish the installed ARMv7 build
+        working-directory: release/box-gles-vsync
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          apk=MiWire-Box-GLES-340-ARMv7.apk
+          echo "5fdafef8f352fa5fe8c296c256acecce3109fab59b3d79c818c8011461c06139  $apk" | sha256sum -c -
+          sha256sum -c "$apk.sha256"
+          gh release create miwire-box-340 "$apk" "$apk.sha256" \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false \
+            --title "MiWire Box GLES 340 · 1080p60 · ARMv7" --notes-file RELEASE-340.md
