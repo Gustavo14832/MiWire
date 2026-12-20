@@ -36,6 +36,8 @@ public class MoonBridge {
     public static final int SCM_MASK_PYROWAVE = SCM_PYROWAVE | SCM_PYROWAVE_444 | SCM_PYROWAVE_10BIT | SCM_PYROWAVE_10BIT_444;
 
     public static final int BUFFER_TYPE_PICDATA = 0;
+    // Internal JNI marker. Data is borrowed until submitDecodeUnit returns.
+    public static final int BUFFER_TYPE_BOX_PICTURE = -1;
     public static final int BUFFER_TYPE_SPS = 1;
     public static final int BUFFER_TYPE_PPS = 2;
     public static final int BUFFER_TYPE_VPS = 3;
@@ -230,6 +232,10 @@ public class MoonBridge {
         }
     }
 
+    public static boolean bridgeDrBoxPicture() {
+        return videoRenderer != null && videoRenderer.supportsBoxPicture();
+    }
+
     public static void bridgeDrStart() {
         if (videoRenderer != null) {
             videoRenderer.start();
@@ -419,6 +425,7 @@ public class MoonBridge {
 
     // Sends a small packet the host ignores, to keep the network link busy (Prevent Packet Loss)
     public static native void sendKeepAlivePayload();
+    public static native long nativeVideoTimeUs();
 
     public static native void sendMouseMove(short deltaX, short deltaY);
 

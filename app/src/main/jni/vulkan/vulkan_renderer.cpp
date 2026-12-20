@@ -1473,6 +1473,9 @@ void VulkanRenderer::onVsync(int64_t frameTimeNanos) {
         }
 
         const int64_t dispatchNs = nowNs();
+        if (presentAhead_ && pacer_.mode() == PacingMode::MiBox60Hz) {
+            presentScheduler_.observeBoxQueue(frameTimeNanos, queueOverflowDrops_);
+        }
         const int choice = pacer_.onVsync(frameTimeNanos, timings, count, dispatchNs);
         if (choice >= 0 && hasDisplayTimingExt_) {
             presentId = nextPresentId_++;

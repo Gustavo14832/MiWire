@@ -1,24 +1,31 @@
 package com.limelight.binding.video;
 
-import android.os.SystemClock;
-
 class VideoStats {
 
     long decoderTimeMs;
     int decoderSamples;
     long decoderPeakNs;
-    long totalTimeMs;
-    int totalFrames;
+    long totalTimeUs;
+    long totalFrames;
     int totalFramesReceived;
     int totalFramesRendered;
+    int totalFramesDecoded;
     int frameLossEvents;
-    int framesLost;
+    long framesLost;
     int framesPartial;
     char minHostProcessingLatency;
     char maxHostProcessingLatency;
-    int totalHostProcessingLatency;
+    long totalHostProcessingLatency;
     int framesWithHostProcessingLatency;
     long measurementStartTimestamp;
+
+    void recordAssembly(long receiveUs, long enqueueUs) {
+        if (enqueueUs >= receiveUs) totalTimeUs += enqueueUs - receiveUs;
+    }
+
+    int averageClientMs() {
+        return totalFramesReceived == 0 ? 0 : Math.round(totalTimeUs / (1000f * totalFramesReceived));
+    }
 
     float averageDecodeMs(boolean pyrowave) {
         // PyroWave reports aggregate GPU time per window. MediaCodec reports matched output samples.
@@ -30,10 +37,11 @@ class VideoStats {
         this.decoderTimeMs += other.decoderTimeMs;
         this.decoderSamples += other.decoderSamples;
         this.decoderPeakNs = Math.max(this.decoderPeakNs, other.decoderPeakNs);
-        this.totalTimeMs += other.totalTimeMs;
+        this.totalTimeUs += other.totalTimeUs;
         this.totalFrames += other.totalFrames;
         this.totalFramesReceived += other.totalFramesReceived;
         this.totalFramesRendered += other.totalFramesRendered;
+        this.totalFramesDecoded += other.totalFramesDecoded;
         this.frameLossEvents += other.frameLossEvents;
         this.framesLost += other.framesLost;
         this.framesPartial += other.framesPartial;
@@ -58,10 +66,11 @@ class VideoStats {
         this.decoderTimeMs = other.decoderTimeMs;
         this.decoderSamples = other.decoderSamples;
         this.decoderPeakNs = other.decoderPeakNs;
-        this.totalTimeMs = other.totalTimeMs;
+        this.totalTimeUs = other.totalTimeUs;
         this.totalFrames = other.totalFrames;
         this.totalFramesReceived = other.totalFramesReceived;
         this.totalFramesRendered = other.totalFramesRendered;
+        this.totalFramesDecoded = other.totalFramesDecoded;
         this.frameLossEvents = other.frameLossEvents;
         this.framesLost = other.framesLost;
         this.framesPartial = other.framesPartial;
@@ -76,10 +85,11 @@ class VideoStats {
         this.decoderTimeMs = 0;
         this.decoderSamples = 0;
         this.decoderPeakNs = 0;
-        this.totalTimeMs = 0;
+        this.totalTimeUs = 0;
         this.totalFrames = 0;
         this.totalFramesReceived = 0;
         this.totalFramesRendered = 0;
+        this.totalFramesDecoded = 0;
         this.frameLossEvents = 0;
         this.framesLost = 0;
         this.framesPartial = 0;
@@ -90,14 +100,19 @@ class VideoStats {
         this.measurementStartTimestamp = 0;
     }
 
-    VideoStatsFps getFps() {
-        float elapsed = (SystemClock.uptimeMillis() - this.measurementStartTimestamp) / (float) 1000;
+    float framePercentage(long frameCount) {
+        return totalFrames > 0 ? frameCount * 100f / totalFrames : 0f;
+    }
+
+    VideoStatsFps getFps(long windowEndMs) {
+        float elapsed = (windowEndMs - this.measurementStartTimestamp) / (float) 1000;
 
         VideoStatsFps fps = new VideoStatsFps();
         if (elapsed > 0) {
             fps.totalFps = this.totalFrames / elapsed;
             fps.receivedFps = this.totalFramesReceived / elapsed;
             fps.renderedFps = this.totalFramesRendered / elapsed;
+            fps.decodedFps = this.totalFramesDecoded / elapsed;
         }
         return fps;
     }
@@ -108,4 +123,5 @@ class VideoStatsFps {
     float totalFps;
     float receivedFps;
     float renderedFps;
+    float decodedFps;
 }

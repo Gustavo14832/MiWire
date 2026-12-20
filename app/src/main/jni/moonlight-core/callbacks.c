@@ -10,6 +10,7 @@
 #include <time.h>
 
 #include <Limelight.h>
+#include "codec_picture.h"
 
 #include <opus.h>
 #include <opus_multistream.h>
@@ -41,6 +42,8 @@ static jmethodID BridgeDrStartMethod;
 static jmethodID BridgeDrStopMethod;
 static jmethodID BridgeDrCleanupMethod;
 static jmethodID BridgeDrSubmitDecodeUnitMethod;
+static jmethodID BridgeDrBoxPictureMethod;
+static bool BoxPictureEnabled;
 static jmethodID BridgeArInitMethod;
 static jmethodID BridgeArStartMethod;
 static jmethodID BridgeArStopMethod;
@@ -306,6 +309,7 @@ Java_com_limelight_nvstream_jni_MoonBridge_init(JNIEnv *env, jclass clazz) {
     BridgeDrStopMethod = (*env)->GetStaticMethodID(env, clazz, "bridgeDrStop", "()V");
     BridgeDrCleanupMethod = (*env)->GetStaticMethodID(env, clazz, "bridgeDrCleanup", "()V");
     BridgeDrSubmitDecodeUnitMethod = (*env)->GetStaticMethodID(env, clazz, "bridgeDrSubmitDecodeUnit", "([BIIIICJJJ[I[II)I");
+    BridgeDrBoxPictureMethod = (*env)->GetStaticMethodID(env, clazz, "bridgeDrBoxPicture", "()Z");
     BridgeArInitMethod = (*env)->GetStaticMethodID(env, clazz, "bridgeArInit", "(III)I");
     BridgeArStartMethod = (*env)->GetStaticMethodID(env, clazz, "bridgeArStart", "()V");
     BridgeArStopMethod = (*env)->GetStaticMethodID(env, clazz, "bridgeArStop", "()V");
@@ -332,6 +336,7 @@ int BridgeDrSetup(int videoFormat, int width, int height, int redrawRate, void* 
     int err;
 
     VideoThreadPrioritySet = false;
+    BoxPictureEnabled = false;
 
     err = (*env)->CallStaticIntMethod(env, GlobalBridgeClass, BridgeDrSetupMethod, videoFormat, width, height, redrawRate);
     if ((*env)->ExceptionCheck(env)) {
@@ -342,8 +347,16 @@ int BridgeDrSetup(int videoFormat, int width, int height, int redrawRate, void* 
         return err;
     }
 
-    // Pre-size 1 MB buffer for high-bitrate 1080p/4K HEVC/AV1 IDR frames to avoid repeated reallocation
-    DecodedFrameBuffer = (*env)->NewGlobalRef(env, (*env)->NewByteArray(env, 1048576));
+    if (videoFormat == VIDEO_FORMAT_H265 && width == 1920 && height == 1080 && redrawRate == 60) {
+        BoxPictureEnabled = (*env)->CallStaticBooleanMethod(env, GlobalBridgeClass, BridgeDrBoxPictureMethod);
+        if ((*env)->ExceptionCheck(env)) return -1;
+    }
+    // Parameter sets, keyframes and heap-backed input still use the byte array.
+    jbyteArray initial = (*env)->NewByteArray(env, 1048576);
+    if (!initial) return -1;
+    DecodedFrameBuffer = (*env)->NewGlobalRef(env, initial);
+    (*env)->DeleteLocalRef(env, initial);
+    if (!DecodedFrameBuffer) return -1;
 
     return 0;
 }
@@ -364,6 +377,8 @@ void BridgeDrCleanup(void) {
     JNIEnv* env = GetThreadEnv();
 
     (*env)->DeleteGlobalRef(env, DecodedFrameBuffer);
+    DecodedFrameBuffer = NULL;
+    BoxPictureEnabled = false;
 
     (*env)->CallStaticVoidMethod(env, GlobalBridgeClass, BridgeDrCleanupMethod);
 }
@@ -377,10 +392,40 @@ int BridgeDrSubmitDecodeUnit(PDECODE_UNIT decodeUnit) {
         RaiseCurrentThreadPriority(-16);
     }
 
-    // Increase the size of our frame data buffer if our frame won't fit
+    int picture = 0;
+    if (BoxPictureEnabled && decodeUnit->frameType == FRAME_TYPE_PFRAME &&
+            !decodeUnit->partialFrame && !decodeUnit->partialRecords) {
+        picture = boxPictureKind(decodeUnit);
+        if (picture < 0 || borrowedPicture) return DR_NEED_IDR;
+    }
+
+    // Keep the previous buffer if allocation fails. The native decoder thread
+    // stays attached across frames, so delete even the temporary local reference.
     if ((*env)->GetArrayLength(env, DecodedFrameBuffer) < decodeUnit->fullLength) {
+        jbyteArray local = (*env)->NewByteArray(env, decodeUnit->fullLength);
+        jbyteArray larger = local ? (*env)->NewGlobalRef(env, local) : NULL;
+        if (local) (*env)->DeleteLocalRef(env, local);
+        if (!larger) {
+            (*env)->ExceptionClear(env);
+            return DR_NEED_IDR;
+        }
         (*env)->DeleteGlobalRef(env, DecodedFrameBuffer);
-        DecodedFrameBuffer = (*env)->NewGlobalRef(env, (*env)->NewByteArray(env, decodeUnit->fullLength));
+        DecodedFrameBuffer = larger;
+    }
+
+    if (picture == 1) {
+        borrowedPicture = decodeUnit;
+        ret = (*env)->CallStaticIntMethod(env, GlobalBridgeClass, BridgeDrSubmitDecodeUnitMethod,
+                DecodedFrameBuffer, decodeUnit->fullLength, BOX_PICTURE_TYPE,
+                decodeUnit->frameNumber, decodeUnit->frameType, (jchar)decodeUnit->frameHostProcessingLatency,
+                (jlong)decodeUnit->receiveTimeUs, (jlong)decodeUnit->enqueueTimeUs,
+                (jlong)decodeUnit->presentationTimeUs, NULL, NULL, PARTIAL_KIND_NONE);
+        borrowedPicture = NULL;
+        if ((*env)->ExceptionCheck(env)) {
+            (*JVM)->DetachCurrentThread(JVM);
+            return DR_OK;
+        }
+        return ret;
     }
 
     PLENTRY currentEntry;

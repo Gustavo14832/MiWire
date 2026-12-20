@@ -125,6 +125,7 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
     private volatile ComputerManagerService.ComputerManagerBinder managerBinder;
     private final ServiceConnection serviceConnection = new ServiceConnection() {
         public void onServiceConnected(ComponentName className, IBinder binder) {
+            if (binder == null || isFinishing() || isDestroyed()) return;
             final ComputerManagerService.ComputerManagerBinder localBinder =
                     ((ComputerManagerService.ComputerManagerBinder)binder);
 
@@ -161,11 +162,7 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
 
                     appGridAdapter.updateHiddenApps(hiddenAppIds, true);
 
-                    // Now make the binder visible. We must do this after appGridAdapter
-                    // is set to prevent us from reaching updateUiWithServerinfo() and
-                    // touching the appGridAdapter prior to initialization.
                     if (isInterrupted()) return;
-                    managerBinder = localBinder;
 
                     // Load the app grid with cached data (if possible).
                     // This must be done _before_ startComputerUpdates()
@@ -173,15 +170,18 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
                     // icon.
                     populateAppGridWithCache();
 
-                    // Start updates
-                    startComputerUpdates();
-
+                    // Publish and start polling on the same thread as pause and
+                    // disconnect. An old worker may finish after a new connection.
+                    final Thread owner = this;
                     runOnUiThread(new Runnable() {
                         @Override
                         public void run() {
-                            if (isFinishing() || isChangingConfigurations()) {
+                            if (bindingWorker != owner || owner.isInterrupted() ||
+                                    isFinishing() || isDestroyed() || isChangingConfigurations()) {
                                 return;
                             }
+                            managerBinder = localBinder;
+                            startComputerUpdates();
 
                             // Despite my best efforts to catch all conditions that could
                             // cause the activity to be destroyed when we try to commit
@@ -202,7 +202,12 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
 
         public void onServiceDisconnected(ComponentName className) {
             if (bindingWorker != null) bindingWorker.interrupt();
+            bindingWorker = null;
             managerBinder = null;
+            if (poller != null) {
+                poller.stop();
+                poller = null;
+            }
         }
     };
 
@@ -245,11 +250,12 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
 
     private void startComputerUpdates() {
         // Don't start polling if we're not bound or in the foreground
-        if (managerBinder == null || !inForeground) {
+        ComputerManagerService.ComputerManagerBinder bound = managerBinder;
+        if (bound == null || !inForeground) {
             return;
         }
 
-        managerBinder.startPolling(new ComputerManagerListener() {
+        bound.startPolling(new ComputerManagerListener() {
             @Override
             public void notifyComputerUpdated(final ComputerDetails details, boolean isFreshPoll) {
                 // Do nothing if updates are suspended
@@ -324,8 +330,9 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
             }
         });
 
+        if (bound != managerBinder || !inForeground) return;
         if (poller == null) {
-            poller = managerBinder.createAppListPoller(computer);
+            poller = bound.createAppListPoller(computer);
         }
         poller.start();
     }
@@ -335,8 +342,9 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
             poller.stop();
         }
 
-        if (managerBinder != null) {
-            managerBinder.stopPolling();
+        ComputerManagerService.ComputerManagerBinder bound = managerBinder;
+        if (bound != null) {
+            bound.stopPolling();
         }
 
         if (appGridAdapter != null) {
@@ -428,6 +436,8 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
         }
 
         if (bindingWorker != null) bindingWorker.interrupt();
+        bindingWorker = null;
+        managerBinder = null;
         if (serviceBound) {
             unbindService(serviceConnection);
         }

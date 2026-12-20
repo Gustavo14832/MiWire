@@ -1,0 +1,91 @@
+--- a/src/VideoStream.c
++++ b/src/VideoStream.c
+@@ -448,6 +448,12 @@
+     bool useSelect;
+     bool encrypted;
+ #if defined(__linux__) && defined(MSG_DONTWAIT)
++    // Keep descriptors alive across receives. Only slots transferred to RTP
++    // need a replacement buffer. No name/control buffers or input flags.
++    struct mmsghdr msgs[VIDEO_UDP_BURST_MAX] = { 0 };
++    struct iovec iov[VIDEO_UDP_BURST_MAX];
++    int refill = VIDEO_UDP_BURST_MAX;
++    bool singleProbe = true;
+     char* burstEncBufs[VIDEO_UDP_BURST_MAX] = { 0 };
+     char* burstPlainBufs[VIDEO_UDP_BURST_MAX] = { 0 };
+ #endif
+@@ -495,6 +501,13 @@
+         encryptedBuffer = NULL;
+     }
+ 
++#if defined(__linux__) && defined(MSG_DONTWAIT)
++    for (int i = 0; i < VIDEO_UDP_BURST_MAX; i++) {
++        iov[i].iov_len = (size_t)receiveSize;
++        msgs[i].msg_hdr.msg_iov = &iov[i];
++        msgs[i].msg_hdr.msg_iovlen = 1;
++    }
++#endif
+     uint64_t firstWaitStartMs = PltGetMillis();
+     while (!PltIsThreadInterrupted(&receiveThread)) {
+         if (!receivedDataFromPeer && PltGetMillis() - firstWaitStartMs >= FIRST_FRAME_TIMEOUT_SEC * 1000) {
+@@ -522,28 +535,24 @@
+ 
+ #if defined(__linux__) && defined(MSG_DONTWAIT)
+         {
+-            struct mmsghdr msgs[VIDEO_UDP_BURST_MAX];
+-            struct iovec iov[VIDEO_UDP_BURST_MAX];
+-            int readySlots = 0;
+-
+-            for (int i = 0; i < VIDEO_UDP_BURST_MAX; i++) {
++            // Artemis reads one datagram at a time. Process the first immediately
++            // at a frame boundary, then drain bursts at full width without waiting
++            // for the rest. Never get stuck in single mode on late parity.
++            int slots = singleProbe ? 1 : VIDEO_UDP_BURST_MAX;
++            bool allocationFailed = false;
++            for (int i = 0; i < refill; i++) {
+                 if (!encrypted && burstPlainBufs[i] == NULL) {
+                     burstPlainBufs[i] = (char*)malloc(bufferSize);
+                     if (burstPlainBufs[i] == NULL) {
+                         Limelog("Video Receive: malloc() failed\n");
+                         ListenerCallbacks.connectionTerminated(-1);
+-                        readySlots = -1;
++                        allocationFailed = true;
+                         break;
+                     }
+                 }
+-                memset(&msgs[i], 0, sizeof(msgs[i]));
+                 iov[i].iov_base = encrypted ? burstEncBufs[i] : burstPlainBufs[i];
+-                iov[i].iov_len = (size_t)receiveSize;
+-                msgs[i].msg_hdr.msg_iov = &iov[i];
+-                msgs[i].msg_hdr.msg_iovlen = 1;
+-                readySlots++;
+-            }
+-            if (readySlots < 0) {
++            }
++            if (allocationFailed) {
+                 break;
+             }
+ 
+@@ -555,8 +564,10 @@
+                 flags = MSG_WAITFORONE;
+             }
+ #endif
+-            int batchCount = recvmmsg(rtpSocket, msgs, VIDEO_UDP_BURST_MAX, flags, NULL);
++            int batchCount = recvmmsg(rtpSocket, msgs, slots, flags, NULL);
++            refill = 0;
+             if (batchCount > 0) {
++                refill = encrypted ? 0 : batchCount;
+                 bool fatal = false;
+                 for (int i = 0; i < batchCount; i++) {
+                     if (encrypted) {
+@@ -586,6 +597,11 @@
+                 if (fatal) {
+                     break;
+                 }
++                // If multiple datagrams were already waiting, keep full
++                // throughput on the next call, even at a frame boundary.
++                singleProbe = !singleProbe && batchCount == 1 &&
++                              rtpQueue.pendingFecBlockList.count == 0 &&
++                              rtpQueue.completedFecBlockList.count == 0;
+                 continue;
+             }
+             else if (batchCount < 0) {

@@ -371,6 +371,16 @@ public class NvHTTP {
         }
     }
     
+    // History is only eligible for an already paired PC. Never use the discovery
+    // fallback to plain HTTP for the identity check on a remembered route.
+    public ComputerDetails getRememberedHost() throws IOException, XmlPullParserException {
+        if (serverCert == null) throw new IOException("No paired host");
+        String response = openHttpConnectionToString(httpClientShortConnectTimeout,
+                getHttpsUrl(false), "serverinfo");
+        getServerVersion(response);
+        return getComputerDetails(response);
+    }
+
     public String getServerInfo(boolean likelyOnline) throws IOException, XmlPullParserException {
         String resp;
 

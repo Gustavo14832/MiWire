@@ -488,9 +488,11 @@ public class MediaCodecHelper {
                 testCodec = MediaCodec.createByCodecName(decoderName);
 
                 // See if any of the vendor parameters match ones we know about
-                for (String supportedOption : testCodec.getSupportedVendorParameters()) {
+                List<String> options = testCodec.getSupportedVendorParameters();
+                if (options == null) return false;
+                for (String supportedOption : options) {
                     for (String knownLowLatencyOption : knownVendorLowLatencyOptions) {
-                        if (supportedOption.equalsIgnoreCase(knownLowLatencyOption)) {
+                        if (knownLowLatencyOption.equalsIgnoreCase(supportedOption)) {
                             LimeLog.info(decoderName + " supports known low latency option: " + supportedOption);
                             return true;
                         }

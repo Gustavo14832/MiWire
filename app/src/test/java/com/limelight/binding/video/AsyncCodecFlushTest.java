@@ -1,11 +1,15 @@
 package com.limelight.binding.video;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 import static org.robolectric.Shadows.shadowOf;
 
 import android.media.MediaCodec;
 import android.os.Handler;
 import android.os.Looper;
+
+import com.limelight.preferences.PreferenceConfiguration;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -37,6 +41,57 @@ public class AsyncCodecFlushTest {
         MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
         info.set(0, 100, ptsUs, 0);
         return info;
+    }
+
+    @Test
+    public void miBoxAllowsAsyncDecodeWithoutTheLatestOnlyDropPolicy() {
+        int miBox = PreferenceConfiguration.FRAME_PACING_MIBOX_60HZ;
+        int balanced = PreferenceConfiguration.FRAME_PACING_BALANCED;
+        assertTrue(MediaCodecDecoderRenderer.supportsAsyncDecode(miBox, false, 34));
+        assertFalse(MediaCodecDecoderRenderer.usesAsyncLfr(true, miBox));
+        assertTrue(MediaCodecDecoderRenderer.usesAsyncLfr(true, balanced));
+        assertFalse(MediaCodecDecoderRenderer.supportsAsyncDecode(miBox, true, 34));
+        assertFalse(MediaCodecDecoderRenderer.supportsAsyncDecode(miBox, false, 22));
+        assertFalse(MediaCodecDecoderRenderer.supportsAsyncDecode(
+                PreferenceConfiguration.FRAME_PACING_HOST_TIMED, false, 34));
+    }
+
+    @Test
+    public void unavailableCodecDoesNotReportAnInstalledCallback() {
+        assertFalse(adapter.attachIfNeeded(null, 0, null, null));
+    }
+
+    @Test
+    public void asyncLfrKeepsOnlyTheNewestWaitingFrame() throws java.io.IOException {
+        MediaCodec decoder = MediaCodec.createDecoderByType("video/avc");
+        try {
+            MediaCodec.Callback codec = adapter.newCallback(callbackThread, null, null);
+            codec.onOutputBufferAvailable(decoder, 1, frame(1000));
+            codec.onOutputBufferAvailable(decoder, 2, frame(2000));
+            assertEquals(2, adapter.getOutputQueueSize());
+            adapter.setPreferLowerDelays(true);
+            codec.onOutputBufferAvailable(decoder, 3, frame(3000));
+            assertEquals(3, adapter.dequeueOutputIndex(decoder, new MediaCodec.BufferInfo(), 0, null));
+            assertEquals(NONE, adapter.dequeueOutputIndex(decoder, null, 0, null));
+        } finally {
+            decoder.release();
+        }
+    }
+
+    @Test
+    public void surfaceGapCountCanDetectAStutterOutsideTheP99() {
+        PacingStats stats = new PacingStats();
+        long time = 1_000_000_000L;
+        stats.recordPresent(time);
+        for (int i = 0; i < 512; i++) {
+            time += i == 1 ? 50_000_000L : 16_666_666L;
+            stats.recordPresent(time);
+        }
+        PacingStats.Snapshot snapshot = stats.snapshot(25f);
+        assertEquals(512, snapshot.sampleCount);
+        assertEquals(1, snapshot.longIntervalCount);
+        assertEquals(50f, snapshot.maxMs, 0.001f);
+        assertEquals(16.667f, snapshot.p99Ms, 0.001f);
     }
 
     @Test

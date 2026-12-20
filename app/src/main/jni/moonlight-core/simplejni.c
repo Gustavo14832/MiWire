@@ -291,3 +291,8 @@ Java_com_limelight_nvstream_jni_MoonBridge_guessControllerHasShareButton(JNIEnv 
     // Xbox Series X controllers have a share button
     return SDL_IsJoystickXboxSeriesX(vendorId, productId);
 }
+// Same epoch and clock as the native receive and enqueue timestamps.
+JNIEXPORT jlong JNICALL
+Java_com_limelight_nvstream_jni_MoonBridge_nativeVideoTimeUs(JNIEnv *env, jclass clazz) {
+    return (jlong)LiGetMicroseconds();
+}

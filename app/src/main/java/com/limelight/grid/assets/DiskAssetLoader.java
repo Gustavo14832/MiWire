@@ -13,7 +13,6 @@ import com.limelight.utils.CacheHelper;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
 
 public class DiskAssetLoader {
     // 5 MB
@@ -151,19 +150,11 @@ public class DiskAssetLoader {
     }
 
     public void populateCacheWithStream(CachedAppAssetLoader.LoaderTuple tuple, InputStream input) {
-        boolean success = false;
-        try (final OutputStream out = CacheHelper.openCacheFileForOutput(
-                cacheDir, "boxart", tuple.computer.uuid, tuple.app.getAppId() + ".png")
-        ) {
-            CacheHelper.writeInputStreamToOutputStream(input, out, MAX_ASSET_SIZE);
-            success = true;
+        try {
+            CacheHelper.replaceCacheFile(getFile(tuple.computer.uuid, tuple.app.getAppId()),
+                    out -> CacheHelper.writeInputStreamToOutputStream(input, out, MAX_ASSET_SIZE));
         } catch (IOException e) {
-            e.printStackTrace();
-        } finally {
-            if (!success) {
-                LimeLog.warning("Unable to populate cache with tuple: "+tuple);
-                CacheHelper.deleteCacheFile(cacheDir, "boxart", tuple.computer.uuid, tuple.app.getAppId() + ".png");
-            }
+            LimeLog.warning("Unable to cache cover for " + tuple + ": " + e);
         }
     }
 }

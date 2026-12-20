@@ -231,6 +231,26 @@ public class VbanSenderTest {
 
     // Opening again after a close (the next stream) starts a fresh count
     @Test
+    public void oldWriterCannotSendToReopenedSession() throws Exception {
+        try (DatagramSocket receiver = receiver()) {
+            VbanSender sender = senderTo(receiver, "Mic");
+            assertEquals(0, sender.open());
+            VbanPacketizer previous = sender.packetizer;
+            assertEquals(0, sender.open());
+            org.junit.Assert.assertSame(previous, sender.packetizer);
+            sender.close();
+            sender.close();
+            assertEquals(0, sender.open());
+            try {
+                previous.write(ramp(256), 256);
+                assertNothingMore(receiver);
+            } finally {
+                sender.close();
+            }
+        }
+    }
+
+    @Test
     public void reopeningStartsAgainFromFrameZero() throws Exception {
         try (DatagramSocket receiver = receiver()) {
             VbanSender sender = senderTo(receiver, "Mic");

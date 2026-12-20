@@ -16,10 +16,14 @@ public final class PacingStats {
     private long lastHostPtsUs;
 
     public static final class Snapshot {
+        public float fps;
         public float p50Ms;
         public float p95Ms;
         public float p99Ms;
         public int sampleCount;
+        public int longIntervalCount;
+        public float maxMs;
+        public int over25, over40;
     }
 
     public synchronized void recordPresent(long presentTimeNs) {
@@ -27,14 +31,14 @@ public final class PacingStats {
     }
 
     public synchronized void recordPresent(long presentTimeNs, long hostPtsUs, int targetFps) {
-        if (presentTimeNs <= 0L) {
+        if (presentTimeNs <= lastPresentNs) {
             return;
         }
         boolean hostIdlePause = hostPtsUs > 0L && lastHostPtsUs > 0L && targetFps > 0
                 && (hostPtsUs - lastHostPtsUs) > (2_500_000L / targetFps);
-        if (!hostIdlePause && lastPresentNs != 0L && presentTimeNs > lastPresentNs) {
+        if (!hostIdlePause && lastPresentNs != 0L) {
             long deltaNs = presentTimeNs - lastPresentNs;
-            if (deltaNs > 0L && deltaNs < 1_000_000_000L) {
+            if (deltaNs > 0L) {
                 deltasMs[writeIndex] = deltaNs / 1_000_000.0f;
                 writeIndex = (writeIndex + 1) % WINDOW_SIZE;
                 if (count < WINDOW_SIZE) {
@@ -42,26 +46,42 @@ public final class PacingStats {
                 }
             }
         }
-        if (presentTimeNs > lastPresentNs) {
-            lastPresentNs = presentTimeNs;
-        }
-        if (hostPtsUs > 0L && hostPtsUs > lastHostPtsUs) {
-            lastHostPtsUs = hostPtsUs;
-        }
+        lastPresentNs = presentTimeNs;
+        lastHostPtsUs = hostPtsUs;
     }
 
-    public synchronized Snapshot snapshot() {
+    public Snapshot snapshot() {
+        return snapshot(Float.POSITIVE_INFINITY);
+    }
+
+    public Snapshot snapshot(float longIntervalMs) {
         Snapshot snap = new Snapshot();
-        snap.sampleCount = count;
-        if (count == 0) {
-            return snap;
+        float[] sorted;
+        synchronized (this) {
+            if (count == 0) {
+                return snap;
+            }
+            sorted = Arrays.copyOf(deltasMs, count);
         }
-        float[] sorted = new float[count];
-        System.arraycopy(deltasMs, 0, sorted, 0, count);
+        // Sorting the snapshot must not hold the lock used on each frame.
+        int count = sorted.length;
+        snap.sampleCount = count;
+        double elapsedMs = 0;
+        for (float deltaMs : sorted) {
+            elapsedMs += deltaMs;
+            if (deltaMs > 25f) snap.over25++;
+            if (deltaMs > 40f) snap.over40++;
+        }
+        snap.fps = (float) (count * 1000.0 / elapsedMs);
         Arrays.sort(sorted);
-        snap.p50Ms = sorted[(int) (count * 0.50f)];
-        snap.p95Ms = sorted[Math.min(count - 1, (int) (count * 0.95f))];
-        snap.p99Ms = sorted[Math.min(count - 1, (int) (count * 0.99f))];
+        // Nearest rank: ceil(n * percentile / 100) - 1, including exact boundaries.
+        snap.p50Ms = sorted[(count * 50 - 1) / 100];
+        snap.p95Ms = sorted[(count * 95 - 1) / 100];
+        snap.p99Ms = sorted[(count * 99 - 1) / 100];
+        snap.maxMs = sorted[count - 1];
+        for (int i = count - 1; i >= 0 && sorted[i] > longIntervalMs; i--) {
+            snap.longIntervalCount++;
+        }
         return snap;
     }
 

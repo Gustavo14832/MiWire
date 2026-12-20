@@ -75,6 +75,16 @@ public class MiBoxOptimizationTest {
     }
 
     @Test
+    public void mouseSensitivityIsClampedAndDefaultsToUnscaledRelativeInput() {
+        assertEquals(100, PreferenceConfiguration.readPreferences(context).miBoxMouseSensitivity);
+        assertFalse(PreferenceConfiguration.readPreferences(context).absoluteMouseMode);
+        prefs.edit().putInt("seekbar_mibox_mouse_sensitivity", 2).commit();
+        assertEquals(25, PreferenceConfiguration.readPreferences(context).miBoxMouseSensitivity);
+        prefs.edit().putInt("seekbar_mibox_mouse_sensitivity", 140).commit();
+        assertEquals(100, PreferenceConfiguration.readPreferences(context).miBoxMouseSensitivity);
+    }
+
+    @Test
     public void tvDefaultsAreSeededOnceAndRespectUserChanges() {
         // Non-TV phones must remain untouched
         PreferenceConfiguration.seedTvGamingDefaultsIfNeeded(prefs, false);
@@ -87,7 +97,9 @@ public class MiBoxOptimizationTest {
         assertEquals("60", prefs.getString("list_fps", ""));
         assertEquals(35000, prefs.getInt("seekbar_bitrate_kbps", 0));
         assertEquals("forceh265", prefs.getString("video_format", ""));
-        assertEquals("vulkan", prefs.getString("video_renderer", ""));
+        assertEquals("direct", prefs.getString("video_renderer", ""));
+        assertEquals(!BuildConfig.DIRECT_BOX_PROFILE, PreferenceConfiguration.readPreferences(context).enablePerfOverlay);
+        assertFalse(PreferenceConfiguration.readPreferences(context).enablePerfOverlayLite);
         assertEquals("high", prefs.getString("spatial_dithering", ""));
         assertEquals("balanced", prefs.getString("vulkan_sharpening", ""));
         assertTrue(prefs.getBoolean("checkbox_full_range", false));
@@ -126,12 +138,16 @@ public class MiBoxOptimizationTest {
                 .putInt("seekbar_bitrate_kbps", 50000)
                 .putString("list_fps", "120")
                 .putString("vulkan_sharpening", "off")
+                .putString("video_renderer", "vulkan")
+                .putBoolean("checkbox_enable_perf_overlay", false)
                 .putBoolean("checkbox_full_range", false)
                 .commit();
         PreferenceConfiguration.seedTvGamingDefaultsIfNeeded(prefs, true);
         assertEquals(50000, prefs.getInt("seekbar_bitrate_kbps", 0));
         assertEquals("120", prefs.getString("list_fps", ""));
         assertEquals("off", prefs.getString("vulkan_sharpening", ""));
+        assertEquals("vulkan", prefs.getString("video_renderer", ""));
+        assertFalse(PreferenceConfiguration.readPreferences(context).enablePerfOverlay);
         assertFalse(prefs.getBoolean("checkbox_full_range", true));
     }
 
@@ -165,7 +181,7 @@ public class MiBoxOptimizationTest {
         assertTrue(prefs.getBoolean("checkbox_disable_warnings", false));
         assertFalse(prefs.getBoolean("checkbox_exact_slices", true));
         assertEquals(20, prefs.getInt("seekbar_max_pending_audio_ms", 0));
-        assertEquals("vulkan", prefs.getString("video_renderer", ""));
+        assertEquals("direct", prefs.getString("video_renderer", ""));
         assertEquals("high", prefs.getString("spatial_dithering", ""));
         assertEquals("balanced", prefs.getString("vulkan_sharpening", ""));
         assertTrue(prefs.getBoolean("checkbox_full_range", false));
@@ -280,6 +296,15 @@ public class MiBoxOptimizationTest {
 
         assertTrue(MediaCodecHelper.shouldSkipPostStartLowLatency("c2.amlogic.hevc.decoder"));
         assertFalse(MediaCodecHelper.shouldSkipPostStartLowLatency("c2.qti.hevc.decoder"));
+    }
+
+    @Test
+    public void badMouseSampleDoesNotPoisonSubsequentEvents() {
+        Game.SubpixelMouseAccumulator acc = new Game.SubpixelMouseAccumulator();
+        assertEquals(0, acc.consumeX(Float.NaN));
+        assertEquals(0, acc.consumeY(Float.POSITIVE_INFINITY));
+        assertEquals(3, acc.consumeX(3));
+        assertEquals(-3, acc.consumeY(-3));
     }
 
     @Test
@@ -447,7 +472,7 @@ public class MiBoxOptimizationTest {
     }
 
     @Test
-    public void pacingStatsComputesRollingPercentilesAndIgnoresOutliers() {
+    public void pacingStatsIncludesLongStallsWithoutEvidenceOfHostIdle() {
         PacingStats stats = new PacingStats();
         long t = 1_000_000_000L;
         stats.recordPresent(t);
@@ -459,12 +484,14 @@ public class MiBoxOptimizationTest {
             t += 33_330_000L;
             stats.recordPresent(t);
         }
-        // >= 1 s pause gap must be ignored
+        // Without a host PTS jump a long interval is still a real stall.
         t += 1_500_000_000L;
         stats.recordPresent(t);
 
         PacingStats.Snapshot snap = stats.snapshot();
-        assertEquals(100, snap.sampleCount);
+        assertEquals(101, snap.sampleCount);
+        assertEquals(1500f, snap.maxMs, 0.01f);
+        assertEquals(1, snap.over40);
         assertEquals(16.67f, snap.p50Ms, 0.05f);
         assertEquals(16.67f, snap.p95Ms, 0.05f);
         assertEquals(33.33f, snap.p99Ms, 0.05f);
@@ -506,6 +533,11 @@ public class MiBoxOptimizationTest {
 
     @Test
     public void adpfHelperClampsWorkAndDeduplicatesTids() {
+        AdpfHelper disabled = new AdpfHelper(null, AdpfHelper.DEFAULT_CPU_TARGET_NS);
+        assertFalse(disabled.isAvailable());
+        disabled.registerCurrentThread();
+        disabled.reportFrameWorkDuration(500_000L);
+        assertFalse(disabled.isAvailable());
         assertEquals(0L, AdpfHelper.clampWorkDurationNs(0L, 3_000_000L));
         assertEquals(0L, AdpfHelper.clampWorkDurationNs(-500L, 3_000_000L));
         assertEquals(AdpfHelper.MIN_REPORT_WORK_NS, AdpfHelper.clampWorkDurationNs(10_000L, 3_000_000L));
@@ -699,13 +731,26 @@ public class MiBoxOptimizationTest {
     }
 
     @Test
-    public void ghostOverlayActiveOnlyOnTvWhenOverlayHiddenAndTogglesTextWithoutStatsWork() {
-        assertTrue(Game.isGhostOverlayActive(true, false, false));
-        assertTrue(Game.isGhostOverlayActive(true, true, true));
-        assertFalse(Game.isGhostOverlayActive(true, true, false));
-        assertFalse(Game.isGhostOverlayActive(false, false, false));
-        assertFalse(Game.ghostOverlayText(false).equals(Game.ghostOverlayText(true)));
-        assertEquals(Game.ghostOverlayText(false).length(), Game.ghostOverlayText(true).length());
+    public void hiddenTvHudStaysGoneAcrossStatsCallbacksAndPictureInPicture() {
+        Game game = org.robolectric.Robolectric.buildActivity(Game.class).get();
+        PreferenceConfiguration cfg = new PreferenceConfiguration();
+        android.widget.TextView hud = new android.widget.TextView(game);
+        hud.setLayoutParams(new FrameLayout.LayoutParams(-2, -2));
+        org.robolectric.util.ReflectionHelpers.setField(game, "prefConfig", cfg);
+        org.robolectric.util.ReflectionHelpers.setField(game, "isAndroidTV", true);
+        org.robolectric.util.ReflectionHelpers.setField(game, "performanceOverlayView", hud);
+        for (boolean enabled : new boolean[] {false, true, false, true}) {
+            cfg.enablePerfOverlay = enabled;
+            org.robolectric.util.ReflectionHelpers.callInstanceMethod(game, "updatePerformanceOverlayVisibility");
+            game.onPerfUpdate("60 FPS");
+            assertEquals(enabled ? View.VISIBLE : View.GONE, hud.getVisibility());
+            assertEquals(enabled ? "60 FPS" : "", hud.getText().toString());
+        }
+        org.robolectric.util.ReflectionHelpers.setField(game, "isHidingOverlays", true);
+        org.robolectric.util.ReflectionHelpers.callInstanceMethod(game, "updatePerformanceOverlayVisibility");
+        game.onPerfUpdate("stale");
+        assertEquals(View.GONE, hud.getVisibility());
+        assertEquals("", hud.getText().toString());
     }
 
     @Test

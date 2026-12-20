@@ -71,6 +71,27 @@ public class AppSettingsTest {
         return s;
     }
 
+    @Test public void disabledQuickLaunchOverridesCannotReplaceGameSettings() {
+        AppPreferences.AppSettings quick = game();
+        quick.useGlobalSettings = true;
+        quick.fps = 30;
+        quick.gameOptions.put("vsync_mode", "off");
+        PreferenceConfiguration c = global();
+        AppPreferences.applyAppSettings(c, quick, game());
+        assertEquals(120, c.fps);
+        assertEquals(PreferenceConfiguration.VSYNC_FAST, c.vsyncMode);
+    }
+
+    @Test public void invalidResolutionPreservesBothBaseDimensions() {
+        AppPreferences.AppSettings game = game();
+        game.resolution = "3840xbad";
+        PreferenceConfiguration c = global();
+        int width = c.width, height = c.height;
+        AppPreferences.applyAppSettings(c, null, game);
+        assertEquals(width, c.width);
+        assertEquals(height, c.height);
+    }
+
     @Test
     public void aGamesOwnSettingsReplaceTheGlobalOnes() {
         PreferenceConfiguration c = global();

@@ -1,5 +1,13 @@
 # ![MiWire · Streaming de jogos no Android TV](docs/images/title.svg)
 
+## MiWire 346 para Android TV
+
+**[Baixar MiWire 346 para a Box (ARMv7)](release/box-gles-vsync/MiWire-346-ARMv7.apk?raw=true)** · [Notas, assinatura e SHA-256](release/box-gles-vsync/RELEASE-346.md)
+
+A edição 346 da linha GLES aparece como **MiWire** no menu da TV. Para mudar o nome da 346 já instalada, instale o APK acima por cima dela, sem desinstalar. A edição universal e a Box v326 abaixo pertencem a outras linhas de atualização.
+
+## Edição 0.4.0 (326)
+
 Jogue na TV usando o PC que você já tem. O computador executa o jogo, e o **MiWire** recebe o vídeo e o áudio na Box e devolve os comandos do mouse, do teclado ou do controle. Este cliente da família Moonlight foi adaptado para a **Xiaomi TV Box S de 3ª geração**, com um perfil dedicado a jogos em **1080p a 60 quadros por segundo**.
 
 **[Baixar para a Mi Box · ARMv7a][apk-box]**　·　[Baixar o APK universal][apk-universal]　·　[Notas da versão 0.4.0][release]

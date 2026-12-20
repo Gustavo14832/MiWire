@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <resources xmlns:tools="http://schemas.android.com/tools">
     <!-- Shortcut strings -->
     <string name="scut_deleted_pc">PC deleted</string>
@@ -105,8 +105,10 @@
     <string name="slow_connection_msg">Slow connection to PC\nReduce your bitrate</string>
     <string name="poor_connection_msg">Poor connection to PC</string>
     <string name="perf_overlay_streamdetails">└ %1$s @ %2$.2f FPS</string>
+    <string name="perf_overlay_direct_output">Direct output · surface %1$dx%2$d · display mode %3$dx%4$d</string>
     <string name="perf_overlay_decoder">%1$s</string>
     <string name="perf_overlay_fps">FPS in/render: %1$.2f/%2$.2f FPS (%3$+.1f%%)</string>
+    <string name="perf_overlay_direct_fps">FPS received / sent to surface: %1$.2f / %2$.2f (%3$+.1f%%)</string>
     <string name="perf_overlay_hostprocessinglatency">Host latency min/max/avg: %1$.1f/%2$.1f/%3$.1f ms</string>
     <string name="perf_overlay_netdrops">Frames dropped: %1$.2f%%</string>
     <string name="perf_overlay_netdrops_partial">Frames dropped: %1$.2f%% (partial %2$.2f%%)</string>
@@ -422,7 +424,7 @@
     <string name="vulkan_sharpening_balanced">Balanced (CAS)</string>
     <string name="vulkan_sharpening_crisp">Crisp (CAS+)</string>
     <string name="title_vulkan_sharpening">Image sharpening (Vulkan RCAS)</string>
-    <string name="summary_vulkan_sharpening">Restores fine detail softened by video compression without ringing artifacts (Vulkan renderer only)</string>
+    <string name="summary_vulkan_sharpening">Enhances the contrast of fine lines and edges (Vulkan renderer only)</string>
 
     <string name="title_frame_pacing">Video frame pacing</string>
     <string name="summary_frame_pacing">Specify how to balance video latency and smoothness</string>
@@ -437,7 +439,7 @@
     <string name="jitter_buffer_balanced">Balanced (Recommended)</string>
     <string name="jitter_buffer_smooth">Smooth</string>
     <string name="pacing_host_timed">Sync to host frame timing (best with the Vulkan renderer)</string>
-    <string name="pacing_mibox_60hz">Mi Box S Gen 3: 60 Hz phase-locked low latency (Vulkan)</string>
+    <string name="pacing_mibox_60hz">Mi Box S Gen 3: 60 Hz with low latency</string>
 
     <string name="title_analog_scrolling">Use an analog stick to scroll</string>
     <string name="summary_analog_scrolling">Select an analog stick to scroll when in mouse emulation mode</string>
@@ -609,11 +611,11 @@
     <string name="vsync_mode_vsync">V-Sync</string>
     <string name="vsync_mode_fast">Fast V-Sync</string>
     <string name="title_checkbox_sync_lfr">Sync: LFR (Experimental)</string>
-    <string name="summary_checkbox_sync_lfr">Balanced pacing on the direct renderer: discard frames that are already stale when decoded and show only the newest. May drop more frames under load. The other pacing modes already do this.</string>
+    <string name="summary_checkbox_sync_lfr">With synchronous decode and Balanced pacing on the direct renderer, discard queued frames in favor of the newest ready frame.</string>
     <string name="title_checkbox_async_decode">Async decode (Experimental)</string>
-    <string name="summary_checkbox_async_decode">The decoder reports ready frames as they happen instead of being checked in a loop. Direct renderer only, not with host frame timing. Turn off if video stalls or stutters.</string>
+    <string name="summary_checkbox_async_decode">The direct renderer receives decoder callbacks. Works with Mi Box 60 Hz. Sync to host timing and Vulkan use synchronous decode.</string>
     <string name="title_checkbox_async_lfr">Async: LFR (Experimental)</string>
-    <string name="summary_checkbox_async_lfr">With async decode, keep only the newest decoded frame waiting to be shown, for the lowest delay. May drop more frames under load.</string>
+    <string name="summary_checkbox_async_lfr">With async decode, discard queued frames in favor of the newest ready frame. Mi Box 60 Hz keeps frames for its pacer.</string>
 
     <!-- Starwire: on-screen full keyboard and automatic clipboard sync (from Artemide) -->
     <string name="overlay_menu_full_keyboard">Full Keyboard</string>
@@ -755,7 +757,7 @@
     <string name="feel_cap_fps">Like Balanced, with the PC sending no more frames than this screen shows.</string>
     <string name="feel_smoothness">Every frame is shown in order, so motion is the smoothest, but the delay can grow a lot.</string>
     <string name="feel_host_timed">Frames are shown on the PC\'s own timing. Steady motion, best with the Vulkan renderer.</string>
-    <string name="feel_mibox_60hz">Frames are phase-locked to each 60 Hz refresh with a 1-vsync target and short jitter recovery.</string>
+    <string name="feel_mibox_60hz">Times decoded frames for a 60 Hz display and compensates for brief timing variations.</string>
     <string name="feel_warp">The PC sends twice the frames and the newest one is always shown. Lower delay, but the tablet, PC and network work harder.</string>
     <string name="feel_warp2">The PC sends four times the frames and the newest one is always shown. The lowest delay, with the most work for the tablet, PC and network.</string>
     <string name="feel_vsync">V-Sync stops tearing but can add up to one frame of delay.</string>
@@ -979,11 +981,11 @@
     <string name="cg_a11y_auto_resume">Turn auto-resume on or off</string>
 
     <string name="title_keyboard_accessibility">Physical keyboard service (Accessibility)</string>
-    <string name="summary_keyboard_accessibility_on">Active — Alt+Tab, Windows key and system shortcuts are sent to the PC.</string>
-    <string name="summary_keyboard_accessibility_off">Inactive — tap for setup steps. Android TV blocks auto-enabling on install; once enabled once, updates keep it active.</string>
+    <string name="summary_keyboard_accessibility_on">Enabled for physical keyboard shortcuts during streaming.</string>
+    <string name="summary_keyboard_accessibility_off">Open Android Accessibility settings to enable the physical keyboard service.</string>
     <string name="keyboard_accessibility_dialog_title">Physical keyboard service</string>
-    <string name="keyboard_accessibility_dialog_message_on">MiWire Physical keyboard accessibility service is active.\n\nAlt+Tab, the Windows key and system shortcuts reach your PC while streaming, and future in-place MiWire updates will keep it enabled.</string>
-    <string name="keyboard_accessibility_dialog_message_off">Android TV does not allow any user-installed APK to pre-enable Accessibility automatically on install.\n\n1. Enable \"MiWire Physical keyboard\" once in Android Accessibility settings.\n2. On Android TV 14, if \"Restricted settings\" appears, allow restricted settings in App info or run via ADB:\n\nadb shell appops set com.miwire ACCESS_RESTRICTED_SETTINGS allow\nadb shell settings put secure enabled_accessibility_services com.miwire/com.limelight.KeyboardAccessibilityService\n\nOnce enabled once, all future in-place MiWire updates keep it active.</string>
+    <string name="keyboard_accessibility_dialog_message_on">Android has enabled the physical keyboard service. While you stream, it forwards keyboard shortcuts to your PC.</string>
+    <string name="keyboard_accessibility_dialog_message_off">In Android Accessibility settings, select the MiWire physical keyboard service and enable it. If Android TV shows Restricted settings, open the app info for this installed copy of MiWire and allow restricted settings first.</string>
     <string name="keyboard_accessibility_open">Open Accessibility</string>
     <string name="keyboard_accessibility_no_settings">Open Android Settings → Accessibility and enable MiWire Physical keyboard.</string>
 
@@ -1052,4 +1054,43 @@
     <string name="mw_bitrate_prompt">Enter a bitrate in Mbps (0 for default, maximum %1$d).</string>
     <string name="mw_bitrate_limit">Maximum bitrate is %1$d Mbps</string>
     <string name="mw_invalid_number">Invalid number</string>
+    <string name="title_mibox_mouse_sensitivity">Mi Box mouse sensitivity</string>
+    <string name="summary_mibox_mouse_sensitivity">Adjusts the captured relative mouse in Mi Box pacing mode. The maximum setting preserves the original distance.</string>
+    <string name="perf_overlay_release_intervals">Frame release: %1$s</string>
+    <string name="perf_overlay_surface_intervals">Surface: %5$.1f FPS p50/95/99 %1$.1f/%2$.1f/%3$.1f ms (n=%4$d)</string>
+    <string name="perf_overlay_surface_gaps">Surface gaps over 1.5 refreshes: %1$d · longest %2$.1f ms</string>
+    <string name="perf_overlay_codec_sync">Decode mode: synchronous</string>
+    <string name="perf_overlay_arrival_gap">Largest input gap (ms), source/first packet/assembled/app: %1$s/%2$.1f/%3$.1f/%4$.1f · frame step %5$d</string>
+    <string name="perf_overlay_codec_async">Decode mode: asynchronous</string>
+    <string name="perf_overlay_codec_async_lfr">Decode mode: asynchronous with LFR</string>
+    <string name="box_diagnostics">Diagnostics</string>
+    <string name="box_pipeline">Received %1$.1f / Decoded %2$.1f / Released %3$.1f</string>
+    <string name="box_slow">   >25 ms %1$d   >40 ms %2$d</string>
+    <string name="box_status">%1$s  ·  %2$.2f Hz\n%3$s\nFrames %4$d  ·  Missing %5$d  ·  Bursts %6$d  ·  Late %7$d\nAudio underruns %8$d  ·  Gaps %9$d  ·  Drops %10$d  ·  Restarts %11$d\nUSB reads over 500 ms (including idle) %12$d</string>
+    <string name="box_surface">Record frames locally (turn off to clear)</string>
+    <string name="box_off">Local frame recording is off.</string>
+    <string name="box_idle">%1$s  ·  %2$.2f Hz\n%3$s\nLocal frame recording off\nAudio underruns %4$d  ·  Gaps %5$d  ·  Drops %6$d  ·  Restarts %7$d\nUSB reads over 500 ms (including idle) %8$d</string>
+    <string name="box_recovery">60 Hz recovery</string>
+    <string name="box_frame_durations">Same frame (ms) · first packet to assembly %1$.2f · assembly to app %2$.2f</string>
+    <string name="box_reserve">Test adaptive reserve (+0 to 16.7 ms)</string>
+    <string name="box_usb">Test short Xbox USB reads</string>
+    <string name="box_edge">Test VSync margin (60 Hz recovery, reserve off)</string>
+    <string name="box_csv">Save CSV</string>
+    <string name="box_summary">Session summary</string>
+    <string name="box_waiting">Waiting for consecutive frames.</string>
+    <string name="box_no_surface">No surface timing available yet.</string>
+    <string name="box_screen_summary">Surface: %1$.2f FPS\nIntervals over 25 ms: %2$d · Longest: %3$.1f ms</string>
+    <string name="box_input_summary">App input within 16.7 ± 1 ms: %1$.1f%%\nApp gaps over 25 ms between consecutive frames, by first observed stage\nSource: %2$d · Reception: %3$d · Later: %4$d</string>
+    <plurals name="box_peak_pattern">
+        <item quantity="one">Reception spikes about 30 seconds apart formed %1$d pair. The last interval was %2$.2f s.</item>
+        <item quantity="other">Reception spikes about 30 seconds apart formed %1$d pairs. The last interval was %2$.2f s.</item>
+    </plurals>
+    <string name="box_routes">Saved routes</string>
+    <string name="box_clear">Clear history</string>
+    <string name="box_empty">No saved routes</string>
+    <string name="box_saved">CSV saved in %1$s</string>
+    <string name="box_failed">Could not save diagnostics</string>
+    <string name="box_mode">Check display mode for 1080p60</string>
+    <string name="box_unavailable">Frame trace requires Direct at 1080p60 with Mi Box pacing</string>
+    <string name="box_total">Estimated stream %1$s  %2$.1f FPS</string>
 </resources>

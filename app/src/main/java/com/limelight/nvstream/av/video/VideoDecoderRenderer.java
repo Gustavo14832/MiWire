@@ -7,6 +7,9 @@ public abstract class VideoDecoderRenderer {
 
     public abstract void stop();
 
+    // The default renderer contract requires an already populated byte array.
+    public boolean supportsBoxPicture() { return false; }
+
     // This is called once for each frame-start NALU. This means it will be called several times
     // for an IDR frame which contains several parameter sets and the I-frame data.
     //

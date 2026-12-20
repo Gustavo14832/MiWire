@@ -30,16 +30,69 @@ public class AndroidAudioRenderer implements AudioRenderer {
     private final int maxPendingAudioMs;
     private final boolean preferFloatPcm;
 
-    private AudioTrack track;
+    private volatile AudioTrack track;
+    private int savedEncoding, savedChannels, savedRate, savedBytes, savedPacket;
+    private boolean savedLowLatency;
+    private final BoxAudioHealth monitoring = new BoxAudioHealth();
+    private int checkCounter;
+
+    public int[] health() { return monitoring.snapshot(); }
+
+    private void audioSession(AudioTrack output, String action) {
+        if (!enableAudioFx || output == null) return;
+        Intent intent = new Intent(action);
+        intent.putExtra(AudioEffect.EXTRA_AUDIO_SESSION, output.getAudioSessionId());
+        intent.putExtra(AudioEffect.EXTRA_PACKAGE_NAME, context.getPackageName());
+        intent.putExtra(AudioEffect.EXTRA_CONTENT_TYPE, AudioEffect.CONTENT_TYPE_GAME);
+        try { context.sendBroadcast(intent); }
+        catch (SecurityException denied) { LimeLog.warning("Audio effects unavailable: " + denied); }
+    }
+
+    // Recreate only a dead output. Preserve the negotiated PCM format and XEQ session.
+    private final PcmWriter.Recovery recovery = this::recoverOutput;
+
+    private synchronized boolean recoverOutput(int error) {
+        if (error != Integer.MIN_VALUE && (Build.VERSION.SDK_INT < Build.VERSION_CODES.N ||
+                error != AudioTrack.ERROR_DEAD_OBJECT)) return false;
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (stopping || track == null || !monitoring.canReopen(now)) return false;
+        AudioTrack replacement = null;
+        try {
+            replacement = createAudioTrack(savedEncoding, savedChannels, savedRate, savedBytes, savedLowLatency);
+            replacement.play();
+            applyLowLatencyBufferSizing(replacement, savedPacket, savedLowLatency);
+        } catch (RuntimeException e) {
+            if (replacement != null) replacement.release();
+            LimeLog.warning("Cannot restore audio output: " + e);
+            return false;
+        }
+        AudioTrack old = track;
+        audioSession(old, AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION);
+        track = replacement;
+        old.release();
+        audioSession(track, AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION);
+        monitoring.reopened();
+        // Rebuilding the output can itself create a backlog. Never play an old
+        // packet after it has crossed the user's latency limit.
+        if (MoonBridge.getPendingAudioDuration() >= maxPendingAudioMs) {
+            monitoring.drop();
+            return false;
+        }
+        return true;
+    }
     private boolean floatPcmActive;
     private boolean audioThreadPriorityElevated;
-    private volatile boolean stopping;
+    private volatile boolean stopping = true;
     private boolean writeFailureReported;
     private boolean backlogReported;
-    private final PcmWriter<short[]> shortWriter = (data, offset, count) ->
-            stopping ? 0 : track.write(data, offset, count);
-    private final PcmWriter<float[]> floatWriter = (data, offset, count) ->
-            stopping ? 0 : track.write(data, offset, count, AudioTrack.WRITE_BLOCKING);
+    private final PcmWriter<short[]> shortWriter = (data, offset, count) -> {
+        AudioTrack output = track;
+        return stopping || output == null ? 0 : output.write(data, offset, count);
+    };
+    private final PcmWriter<float[]> floatWriter = (data, offset, count) -> {
+        AudioTrack output = track;
+        return stopping || output == null ? 0 : output.write(data, offset, count, AudioTrack.WRITE_BLOCKING);
+    };
 
     // Optional: turns the bass in the audio into vibration
     private final AudioHaptics haptics;
@@ -426,6 +479,12 @@ public class AndroidAudioRenderer implements AudioRenderer {
                 try {
                     track = createAudioTrack(encoding, channelConfig, sampleRate, bufferSize, lowLatency);
                     track.play();
+                    savedEncoding = encoding;
+                    savedChannels = channelConfig;
+                    savedRate = sampleRate;
+                    savedBytes = bufferSize;
+                    savedPacket = samplesPerFrame;
+                    savedLowLatency = lowLatency;
                     floatPcmActive = (encoding == AudioFormat.ENCODING_PCM_FLOAT);
                     applyLowLatencyBufferSizing(track, samplesPerFrame, lowLatency);
 
@@ -498,11 +557,20 @@ public class AndroidAudioRenderer implements AudioRenderer {
     }
 
     private <T> void writePacket(T data, int count, PcmWriter<T> writer) {
-        if (stopping || count == 0) {
+        AudioTrack output = track;
+        if (stopping || count == 0 || output == null) {
             return;
+        }
+        long now = android.os.SystemClock.elapsedRealtime();
+        monitoring.feed(now);
+        if (Build.VERSION.SDK_INT >= 24 && (++checkCounter & 63) == 0) {
+            try {
+                monitoring.sample(output.getUnderrunCount());
+            } catch (IllegalStateException ignored) {}
         }
         int pendingMs = MoonBridge.getPendingAudioDuration();
         if (pendingMs >= maxPendingAudioMs) {
+            monitoring.drop();
             if (!backlogReported) {
                 LimeLog.info("Too much pending audio data: " + pendingMs + " ms");
                 backlogReported = true;
@@ -510,7 +578,12 @@ public class AndroidAudioRenderer implements AudioRenderer {
             return;
         }
         backlogReported = false;
-        int result = writer.writeAll(data, count);
+        int result;
+        try {
+            result = writer.writeAll(data, count, recovery);
+        } catch (IllegalStateException retryFailed) {
+            result = AudioTrack.ERROR_INVALID_OPERATION;
+        }
         if (result <= 0 && !stopping && !writeFailureReported) {
             LimeLog.warning("AudioTrack write stopped with result " + result);
         }
@@ -518,7 +591,8 @@ public class AndroidAudioRenderer implements AudioRenderer {
     }
 
     @Override
-    public void start() {
+    public synchronized void start() {
+        if (!stopping || track == null) return;
         stopping = false;
         writeFailureReported = false;
         backlogReported = false;
@@ -527,43 +601,33 @@ public class AndroidAudioRenderer implements AudioRenderer {
             haptics.start();
         }
 
-        if (enableAudioFx) {
-            // Open an audio effect control session to allow equalizers to apply audio effects
-            Intent i = new Intent(AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION);
-            i.putExtra(AudioEffect.EXTRA_AUDIO_SESSION, track.getAudioSessionId());
-            i.putExtra(AudioEffect.EXTRA_PACKAGE_NAME, context.getPackageName());
-            i.putExtra(AudioEffect.EXTRA_CONTENT_TYPE, AudioEffect.CONTENT_TYPE_GAME);
-            context.sendBroadcast(i);
-        }
+        audioSession(track, AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION);
     }
 
     @Override
-    public void stop() {
+    public synchronized void stop() {
+        if (stopping) return;
         stopping = true;
         if (haptics != null) {
             haptics.stop();
         }
 
-        if (enableAudioFx) {
-            // Close our audio effect control session when we're stopping
-            Intent i = new Intent(AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION);
-            i.putExtra(AudioEffect.EXTRA_AUDIO_SESSION, track.getAudioSessionId());
-            i.putExtra(AudioEffect.EXTRA_PACKAGE_NAME, context.getPackageName());
-            context.sendBroadcast(i);
-        }
+        audioSession(track, AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION);
     }
 
     @Override
-    public void cleanup() {
-        stopping = true;
-        if (haptics != null) {
-            haptics.stop();
+    public synchronized void cleanup() {
+        stop();
+        AudioTrack output = track;
+        track = null;
+        if (output != null) {
+            try {
+                output.pause();
+                output.flush();
+            } catch (IllegalStateException ignored) {
+            } finally {
+                output.release();
+            }
         }
-
-        // Immediately drop all pending data
-        track.pause();
-        track.flush();
-
-        track.release();
     }
 }

@@ -18,6 +18,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 
 import com.limelight.R;
+import com.limelight.BuildConfig;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -82,6 +83,9 @@ public class MenuThreeRowsTest {
                 new Class<?>[] {OverlayMenuView.MenuActionListener.class},
                 (proxy, method, args) -> method.getReturnType() == boolean.class ? false
                         : method.getName().equals("usbDevices") ? new ArrayList<>() : null));
+        // Game hides brightness on Android TV. The Box profile inserts Diagnostics
+        // after Stats instead, preserving the 21-tile maximum on that device.
+        menu.setShowBrightness(!BuildConfig.DIRECT_BOX_PROFILE);
         menu.setFixHostCursorShown(true);
         menu.setUsbDevicesShown(true);
         menu.show();
@@ -142,6 +146,10 @@ public class MenuThreeRowsTest {
         openMenu();
         assertEquals("tiles in each row", Arrays.asList(7, 7, 7), tilesPerRow());
         assertEquals("tools on the menu", TOOLS, tiles().size());
+        if (BuildConfig.DIRECT_BOX_PROFILE) {
+            assertEquals(activity.getString(R.string.box_diagnostics), label(tiles().get(4)));
+            assertTrue(find(menu, activity.getString(R.string.overlay_menu_brightness)) == null);
+        }
         assertNotNull("no Sensitivity on the menu", find(menu, activity.getString(R.string.overlay_menu_touch_sensitivity)));
         assertTrue("the grid needs " + dp(rows().getHeight()) + " dp and shows " + dp(grid().getHeight())
                 + ", so it scrolls", rows().getHeight() <= grid().getHeight());
@@ -237,22 +245,22 @@ public class MenuThreeRowsTest {
     @Test
     @Config(qualifiers = ASTRA)
     public void aControllerMovesThroughSevenAcross() {
-        // Three full rows of seven: Keyboard to Monitors, Bitrate to Get Clipboard, then PC
-        // Commands to USB devices
+        boolean box = BuildConfig.DIRECT_BOX_PROFILE;
+        int topRight = box ? R.string.overlay_menu_shortcuts : R.string.overlay_menu_monitors;
         openMenu();
         assertSelected(R.string.overlay_menu_close);
         // Up from Close to the last tile, then up the seventh column to the top
         press(KeyEvent.KEYCODE_DPAD_UP);
         assertSelected(R.string.overlay_menu_usb_devices);
         press(KeyEvent.KEYCODE_DPAD_UP);
-        assertSelected(R.string.overlay_menu_fetch_clipboard);
+        assertSelected(box ? R.string.overlay_menu_upload_clipboard : R.string.overlay_menu_fetch_clipboard);
         press(KeyEvent.KEYCODE_DPAD_UP);
-        assertSelected(R.string.overlay_menu_monitors);
+        assertSelected(topRight);
         press(KeyEvent.KEYCODE_DPAD_UP);
-        assertSelected(R.string.overlay_menu_monitors);
+        assertSelected(topRight);
         // That's the end of the top row
         press(KeyEvent.KEYCODE_DPAD_RIGHT);
-        assertSelected(R.string.overlay_menu_monitors);
+        assertSelected(topRight);
         // Left along the top row to its start, and no further
         for (int i = 0; i < 6; i++) {
             press(KeyEvent.KEYCODE_DPAD_LEFT);
@@ -260,10 +268,10 @@ public class MenuThreeRowsTest {
         assertSelected(R.string.overlay_menu_keyboard);
         press(KeyEvent.KEYCODE_DPAD_LEFT);
         assertSelected(R.string.overlay_menu_keyboard);
-        // Down a row, then right to Sensitivity, the fifth
+        // Down a row, then right to Sensitivity
         press(KeyEvent.KEYCODE_DPAD_DOWN);
-        assertSelected(R.string.overlay_menu_bitrate);
-        for (int i = 0; i < 4; i++) {
+        assertSelected(box ? R.string.overlay_menu_monitors : R.string.overlay_menu_bitrate);
+        for (int i = 0; i < (box ? 5 : 4); i++) {
             press(KeyEvent.KEYCODE_DPAD_RIGHT);
         }
         assertSelected(R.string.overlay_menu_touch_sensitivity);

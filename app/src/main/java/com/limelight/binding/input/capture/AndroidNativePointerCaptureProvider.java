@@ -23,6 +23,7 @@ public class AndroidNativePointerCaptureProvider extends AndroidPointerIconCaptu
     private final boolean chromeOs;
     private boolean listening;
     private boolean pending;
+    private int attempts;
 
     public AndroidNativePointerCaptureProvider(Activity activity, View targetView) {
         super(activity, targetView);
@@ -96,6 +97,7 @@ public class AndroidNativePointerCaptureProvider extends AndroidPointerIconCaptu
     }
 
     private void cancelRefresh() {
+        attempts = 0;
         main.removeCallbacks(refresh);
         pending = false;
     }
@@ -111,8 +113,13 @@ public class AndroidNativePointerCaptureProvider extends AndroidPointerIconCaptu
         pending = false;
         if (!listening || !targetView.hasWindowFocus()) return;
         boolean wantCapture = hasCaptureCompatibleInputDevice();
+        if (!wantCapture || targetView.hasPointerCapture()) attempts = 0;
         if (wantCapture != targetView.hasPointerCapture()) {
-            if (wantCapture) targetView.requestPointerCapture();
+            if (wantCapture) {
+                targetView.requestPointerCapture();
+                if (com.limelight.binding.input.BoxInput.retryCapture(attempts++, targetView.hasWindowFocus(),
+                        listening, targetView.hasPointerCapture())) scheduleRefresh(250);
+            }
             else targetView.releasePointerCapture();
         }
     }

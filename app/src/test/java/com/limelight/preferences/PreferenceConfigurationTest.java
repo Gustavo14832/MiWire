@@ -11,6 +11,24 @@ import org.junit.Test;
  * screen shapes and the options a game can set for itself.
  */
 public class PreferenceConfigurationTest {
+    @Test public void refreshRateAndBitrateKeepFractionalPrecision() {
+        assertEquals(1000, PreferenceConfiguration.getDefaultBitrate("640x360", "1"));
+        assertEquals(59.940059, PreferenceConfiguration.parseManualRefreshRate("59,940059"), 0.000000001);
+        for (String value : new String[] {null, "", "bad", "NaN", "Infinity", "-60", "2148"}) {
+            assertEquals(0, PreferenceConfiguration.parseManualRefreshRate(value), 0);
+        }
+        assertEquals(80_125, AppStreamSettings.parseBitrateKbps("80,125"));
+        assertEquals("80.125", AppStreamSettings.formatBitrateMbps(80_125));
+        assertEquals(0, AppStreamSettings.parseBitrateKbps("2147484"));
+        assertEquals(0, AppStreamSettings.parseBitrateKbps("NaN"));
+        assertEquals(80000, PreferenceConfiguration.getDefaultBitrate("65536x65536", "60"));
+        assertEquals(10000, PreferenceConfiguration.getDefaultBitrate("1080x", "oops"));
+    }
+
+    @Test public void sourceOfferUsesTheCommitInCandidateBuilds() {
+        assertEquals("commit/abcd12345678", StreamSettings.SettingsFragment.sourceReference("abcd12345678", "0.4.0-box"));
+        assertEquals("tree/v0.4.0", StreamSettings.SettingsFragment.sourceReference("unknown", "0.4.0"));
+    }
     @Test
     public void defaultBitrateTable() {
         assertEquals(1000, PreferenceConfiguration.getDefaultBitrate("640x360", "30"));

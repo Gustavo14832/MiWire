@@ -27,11 +27,13 @@ struct iovec { void *iov_base; size_t iov_len; };
 struct mmsghdr { struct {struct iovec *msg_iov; size_t msg_iovlen;} msg_hdr; unsigned msg_len; };
 struct pollfd { int fd, events; };
 static struct {int packetSize;} StreamConfig = {1024};
+static struct { struct { unsigned count; } pendingFecBlockList, completedFecBlockList; } rtpQueue;
+static int probeCount, framePackets;
 static int receiveThread, rtpSocket, EncryptionFeaturesEnabled;
 static bool receivedDataFromPeer;
 static int now, due[1024], total, consumed, processed, batches, singles, polls;
 static int terminal, deadline, interruptions, refused;
-static bool noSocketTimeout;
+static bool noSocketTimeout, reuseSome;
 static int interruptDelay;
 static uint64_t PltGetMillis(void) {return (uint64_t)now;}
 static void terminate(int err) { terminal = err; }
@@ -61,6 +63,8 @@ static int receiveOne(char *data) {
 }
 static int recvmmsg(int fd, struct mmsghdr *msgs, int slots, int flags, void *timeout) {
     batches++;
+    assert(slots == 1 || slots == VIDEO_UDP_BURST_MAX);
+    if (slots == 1) probeCount++;
     if (interruptions > 0) {interruptions--; now += interruptDelay; errno = EINTR; return -1;}
     if (refused > 0) {refused--; errno = ECONNREFUSED; return -1;}
     bool block = flags == MSG_WAITFORONE;
@@ -95,9 +99,13 @@ static int processVideoDatagram(int size, const char *data, char **owner,
     assert(id == processed && size == 64 && now == due[id]);
     assert(encrypted == !!EncryptionFeaturesEnabled && *owner);
     receivedDataFromPeer = true;
-    free(*owner);   // Simulate a packet accepted by the video queue.
-    *owner = NULL;
+    // Dropped or duplicate datagrams leave ownership with the receive loop.
+    if (!reuseSome || id % 3 != 0) {
+        free(*owner);
+        *owner = NULL;
+    }
     processed++;
+    rtpQueue.pendingFecBlockList.count = processed % framePackets;
     return 1;
 }
 #include "receive-loop.inc"
@@ -105,6 +113,8 @@ static int processVideoDatagram(int size, const char *data, char **owner,
 static void run(const char *name, int count, int perBurst, bool baseline) {
     now = consumed = processed = singles = batches = polls = terminal = 0;
     receivedDataFromPeer = false;
+    framePackets = perBurst;
+    probeCount = 0;
     total = count;
     for (int i = 0; i < count; i++) due[i] = 10 + (i / perBurst) * 2;
     VideoReceiveThreadProc(NULL);
@@ -116,7 +126,9 @@ static void run(const char *name, int count, int perBurst, bool baseline) {
         assert(terminal == 0);
     }
     if (!strcmp(name, "isolated")) assert(batches + singles == (baseline ? 2000 : 1000));
-    if (!strcmp(name, "bursts16")) assert(batches + singles == (baseline ? 192 : 64));
+    if (!baseline && perBurst == 16) assert(probeCount == 1 && batches == 65);
+    if (!baseline && perBurst == 97) assert(probeCount == 5 && batches == 70);
+    if (!baseline && perBurst == 100) assert(probeCount == 1 && batches == 71);
     printf("%s,%s,%d,%d,%d,%d,%d,%d\n", baseline ? "v324" : "new", name, count, batches, singles, polls, now, terminal);
 }
 int main(int argc, char **argv) {
@@ -125,8 +137,20 @@ int main(int argc, char **argv) {
     deadline = -1;
     run("isolated", 1000, 1, baseline);
     run("bursts16", 1024, 16, baseline);
+    if (!baseline) {
+        run("frames97", 970, 97, false);
+        run("frames100", 1000, 100, false);
+    }
     EncryptionFeaturesEnabled = SS_ENC_VIDEO;
     run("encrypted_bursts", 1024, 16, baseline);
+    if (!baseline) run("encrypted_frames97", 970, 97, false);
+    if (!baseline) {
+        reuseSome = true;
+        run("encrypted_reuse", 1000, 100, false);
+        EncryptionFeaturesEnabled = 0;
+        run("plain_reuse", 1000, 100, false);
+        reuseSome = false;
+    }
     EncryptionFeaturesEnabled = 0;
     deadline = 4;
     run("partial_deadline_before_packet", 1, 1, baseline);

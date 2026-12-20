@@ -147,6 +147,20 @@ public class GameMenuLetsGoTest {
         pc.sent.clear();
     }
 
+    @Test public void lostFocusReleasesHeldKeysOnceWithoutWaitingForKeyUp() {
+        openStreamScreen(Game.MOUSE_MODE_TRACKPAD_GAMING, null);
+        ReflectionHelpers.setField(game, "connected", true);
+        long time = SystemClock.uptimeMillis();
+        key(KeyEvent.ACTION_DOWN, time, KeyEvent.KEYCODE_SHIFT_LEFT, InputDevice.SOURCE_KEYBOARD);
+        key(KeyEvent.ACTION_DOWN, time, KeyEvent.KEYCODE_W, InputDevice.SOURCE_KEYBOARD);
+        assertEquals(Arrays.asList("key down 80a0", "key down 8057"), pc.sent);
+        pc.sent.clear();
+        game.onWindowFocusChanged(false);
+        game.onWindowFocusChanged(false);
+        assertEquals(Arrays.asList("key up 8057", "key up 80a0"), pc.sent);
+        ReflectionHelpers.setField(game, "connected", false);
+    }
+
     private void assertTheMenuOpenedAndThePcLetGo(String how) {
         assertEquals(how + " didn't open the menu", View.VISIBLE, menu.getVisibility());
         String lastPad = null;

@@ -181,6 +181,9 @@ public class AppPreferences {
      * so the order can be tested on the JVM.
      */
     static void applyAppSettings(PreferenceConfiguration config, AppSettings quickLaunchSettings, AppSettings appSettings) {
+        if (quickLaunchSettings != null && quickLaunchSettings.useGlobalSettings) {
+            quickLaunchSettings = null;
+        }
         // Apply settings hierarchy: quick launch -> app -> global (already loaded)
         // For each setting, use quick launch if set, otherwise app, otherwise keep global
 
@@ -192,15 +195,9 @@ public class AppPreferences {
             resolution = appSettings.resolution;
         }
         if (resolution != null) {
-            String[] parts = resolution.split("x");
-            if (parts.length == 2) {
-                try {
-                    config.width = Integer.parseInt(parts[0]);
-                    config.height = Integer.parseInt(parts[1]);
-                } catch (NumberFormatException e) {
-                    // Keep global settings
-                }
-            }
+            int[] size = PreferenceConfiguration.parseDimensions(resolution, config.width, config.height);
+            config.width = size[0];
+            config.height = size[1];
         }
 
         // FPS

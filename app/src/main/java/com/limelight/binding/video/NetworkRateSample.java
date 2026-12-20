@@ -5,7 +5,7 @@ final class NetworkRateSample {
     private long lastTx;
     private long lastMs;
 
-    float update(long rx, long tx, long nowMs) {
+    synchronized float update(long rx, long tx, long nowMs) {
         if (rx < 0 || tx < 0) {
             reset();
             return -1;
@@ -21,7 +21,7 @@ final class NetworkRateSample {
         return mbps;
     }
 
-    void reset() {
+    synchronized void reset() {
         lastRx = -1;
     }
 }

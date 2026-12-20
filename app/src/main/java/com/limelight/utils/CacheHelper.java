@@ -11,6 +11,11 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.io.Reader;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
+
+import android.os.Build;
 
 public class CacheHelper {
     public static File openPath(boolean createPath, File root, String... path) {
@@ -56,28 +61,49 @@ public class CacheHelper {
 
         while ((bytesRead = in.read(buf)) != -1) {
             maxLength -= bytesRead;
-            if (maxLength <= 0) {
+            if (maxLength < 0) {
                 throw new IOException("Stream exceeded max size");
             }
             out.write(buf, 0, bytesRead);
         }
     }
 
-    public static String readInputStreamToString(InputStream in) throws IOException {
-        Reader r = new InputStreamReader(in);
+    public interface CacheWriter {
+        void write(OutputStream out) throws IOException;
+    }
 
-        StringBuilder sb = new StringBuilder();
-        char[] buf = new char[256];
-        int bytesRead;
-        while ((bytesRead = r.read(buf)) != -1) {
-            sb.append(buf, 0, bytesRead);
+    public static void replaceCacheFile(File target, CacheWriter writer) throws IOException {
+        File parent = target.getAbsoluteFile().getParentFile();
+        if (!parent.isDirectory() && !parent.mkdirs() && !parent.isDirectory()) {
+            throw new IOException("Could not create cache directory");
         }
-
+        File temporary = File.createTempFile("miwire-", ".tmp", parent);
         try {
-            in.close();
-        } catch (IOException ignored) {}
+            try (OutputStream out = new BufferedOutputStream(new FileOutputStream(temporary))) {
+                writer.write(out);
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Files.move(temporary.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE,
+                        StandardCopyOption.REPLACE_EXISTING);
+            } else if (!temporary.renameTo(target)) {
+                // Same-directory rename on Android replaces the previous entry atomically.
+                throw new IOException("Could not replace cache entry");
+            }
+        } finally {
+            temporary.delete();
+        }
+    }
 
-        return sb.toString();
+    public static String readInputStreamToString(InputStream in) throws IOException {
+        try (Reader reader = new InputStreamReader(in, StandardCharsets.UTF_8)) {
+            StringBuilder text = new StringBuilder();
+            char[] buffer = new char[1024];
+            int count;
+            while ((count = reader.read(buffer)) != -1) {
+                text.append(buffer, 0, count);
+            }
+            return text.toString();
+        }
     }
 
     public static void writeStringToOutputStream(OutputStream out, String str) throws IOException {

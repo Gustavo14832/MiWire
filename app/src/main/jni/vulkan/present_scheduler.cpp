@@ -23,8 +23,22 @@ void PresentScheduler::preferSingleVsync(int64_t initialGuardNs) {
         resetWindows();
     }
     if (!guardFixed_ && initialGuardNs >= kMinGuardNs) {
+        singleVsyncGuardFloorNs_ = initialGuardNs;
         guardNs_ = initialGuardNs;
         resetGuardHistory();
+    }
+}
+
+void PresentScheduler::observeBoxQueue(int64_t nowNs, uint64_t overflows) {
+    if (delayFixed_) return;
+    if (delay_ == 1 || boxWindowNs_ == 0 || nowNs < boxWindowNs_ ||
+        nowNs - boxWindowNs_ > 1'000'000'000 || overflows < boxStartOverflows_) {
+        boxWindowNs_ = nowNs;
+        boxStartOverflows_ = overflows;
+    }
+    else if (overflows - boxStartOverflows_ >= 4) {
+        preferSingleVsync(2'000'000);
+        fix(1, -1);
     }
 }
 
@@ -157,7 +171,10 @@ void PresentScheduler::onAheadOutcome(int64_t slackNs, int64_t vsyncNs, int dela
         failing = fails >= kGuardMinBandFails && fails * 100 > samples * kGuardMaxFailPercent &&
                   higherSamples >= kGuardMinBandSamples && fails * higherSamples > 2 * higherFails * samples;
     }
-    const int64_t target = std::min(std::max(lowest * kGuardBucketNs, kMinGuardNs), maxGuardNs);
+    // On the Box, learning below the starting guard can cause avoidable misses
+    // and a permanent delay raise on drivers that never report presentMargin.
+    const int64_t floor = delay_ == 1 ? singleVsyncGuardFloorNs_ : kMinGuardNs;
+    const int64_t target = std::min(std::max(lowest * kGuardBucketNs, floor), maxGuardNs);
     if (target > guardNs_ && failing) {
         // A step at a time, each on new frames, so one burst of failures still in the history
         // doesn't take it all the way

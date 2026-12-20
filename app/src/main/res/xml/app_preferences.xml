@@ -33,7 +33,7 @@
             android:persistent="false"
             android:title="@string/title_seekbar_bitrate"
             android:summary="@string/summary_seekbar_bitrate"
-            android:inputType="number"
+            android:inputType="numberDecimal"
             android:dialogMessage="Enter bitrate in Mbps (e.g. 50)" />
         <ListPreference
             android:key="list_app_frame_pacing"

@@ -105,18 +105,6 @@ public class AnalogStick extends VirtualControllerElement {
      */
     private float radius_dead_zone = 0;
 
-    /**
-     * horizontal position in relation to the center of the element
-     */
-    private float relative_x = 0;
-    /**
-     * vertical position in relation to the center of the element
-     */
-    private float relative_y = 0;
-
-
-    private double movement_radius = 0;
-    private double movement_angle = 0;
 
     private float position_stick_x = 0;
     private float position_stick_y = 0;
@@ -129,40 +117,6 @@ public class AnalogStick extends VirtualControllerElement {
     private List<AnalogStickListener> listeners = new ArrayList<>();
     private long timeLastClick = 0;
 
-    private static double getMovementRadius(float x, float y) {
-        return Math.sqrt(x * x + y * y);
-    }
-
-    private static double getAngle(float way_x, float way_y) {
-        // prevent divisions by zero for corner cases
-        if (way_x == 0) {
-            return way_y < 0 ? Math.PI : 0;
-        } else if (way_y == 0) {
-            if (way_x > 0) {
-                return Math.PI * 3 / 2;
-            } else if (way_x < 0) {
-                return Math.PI * 1 / 2;
-            }
-        }
-        // return correct calculated angle for each quadrant
-        if (way_x > 0) {
-            if (way_y < 0) {
-                // first quadrant
-                return 3 * Math.PI / 2 + Math.atan((double) (-way_y / way_x));
-            } else {
-                // second quadrant
-                return Math.PI + Math.atan((double) (way_x / way_y));
-            }
-        } else {
-            if (way_y > 0) {
-                // third quadrant
-                return Math.PI / 2 + Math.atan((double) (way_y / -way_x));
-            } else {
-                // fourth quadrant
-                return 0 + Math.atan((double) (-way_x / -way_y));
-            }
-        }
-    }
 
     public AnalogStick(VirtualController controller, Context context, int elementId) {
         super(controller, context, elementId);
@@ -253,17 +207,13 @@ public class AnalogStick extends VirtualControllerElement {
         }
     }
 
-    private void updatePosition(long eventTime) {
-        // get 100% way
-        float complete = radius_complete - radius_analog_stick;
-
-        // calculate relative way
-        float correlated_y = (float) (Math.sin(Math.PI / 2 - movement_angle) * (movement_radius));
-        float correlated_x = (float) (Math.cos(Math.PI / 2 - movement_angle) * (movement_radius));
-
-        // update positions
-        position_stick_x = getWidth() / 2 - correlated_x;
-        position_stick_y = getHeight() / 2 - correlated_y;
+    private void updatePosition(long eventTime, float dx, float dy, double radius) {
+        float travel = Math.max(0f, radius_complete - radius_analog_stick);
+        float scale = radius > travel ? (float) (travel / radius) : 1f;
+        dx *= scale;
+        dy *= scale;
+        position_stick_x = getWidth() / 2 + dx;
+        position_stick_y = getHeight() / 2 + dy;
 
         // Stay active even if we're back in the deadzone because we know the user is actively
         // giving analog stick input and we don't want to snap back into the deadzone.
@@ -271,12 +221,13 @@ public class AnalogStick extends VirtualControllerElement {
         // them to make precise movements.
         stick_state = (stick_state == STICK_STATE.MOVED_ACTIVE ||
                 eventTime - timeLastClick > timeoutDeadzone ||
-                movement_radius > radius_dead_zone) ?
+                Math.min(radius, travel) > radius_dead_zone) ?
                 STICK_STATE.MOVED_ACTIVE : STICK_STATE.MOVED_IN_DEAD_ZONE;
 
         //  trigger move event if state active
         if (stick_state == STICK_STATE.MOVED_ACTIVE) {
-            notifyOnMovement(-correlated_x / complete, correlated_y / complete);
+            // Touch coordinates grow downwards; controller Y grows upwards.
+            notifyOnMovement(travel > 0 ? dx / travel : 0, travel > 0 ? -dy / travel : 0);
         }
     }
 
@@ -286,21 +237,13 @@ public class AnalogStick extends VirtualControllerElement {
         CLICK_STATE lastClickState = click_state;
 
         // get absolute way for each axis
-        relative_x = -(getWidth() / 2 - event.getX());
-        relative_y = -(getHeight() / 2 - event.getY());
-
-        // get radius and angel of movement from center
-        movement_radius = getMovementRadius(relative_x, relative_y);
-        movement_angle = getAngle(relative_x, relative_y);
+        float dx = event.getX() - getWidth() / 2;
+        float dy = event.getY() - getHeight() / 2;
+        double radius = Math.sqrt((double) dx * dx + (double) dy * dy);
 
         // pass touch event to parent if out of outer circle
-        if (movement_radius > radius_complete && !isPressed())
+        if (radius > radius_complete && !isPressed())
             return false;
-
-        // chop radius if out of outer circle or near the edge
-        if (movement_radius > (radius_complete - radius_analog_stick)) {
-            movement_radius = radius_complete - radius_analog_stick;
-        }
 
         // handle event depending on action
         switch (event.getActionMasked()) {
@@ -333,7 +276,7 @@ public class AnalogStick extends VirtualControllerElement {
 
         if (isPressed()) {
             // when is pressed calculate new positions (will trigger movement if necessary)
-            updatePosition(event.getEventTime());
+            updatePosition(event.getEventTime(), dx, dy, radius);
         } else {
             stick_state = STICK_STATE.NO_MOVEMENT;
             notifyOnRevoke();

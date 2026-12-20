@@ -38,16 +38,14 @@ public final class VbanSender implements MicrophoneSink {
 
     private final InetAddress address;
     private final int port;
-    final VbanPacketizer packetizer;
-    private volatile DatagramSocket socket;
-    private volatile boolean closed;
-    private DatagramPacket packet;
-    private boolean sendFailureLogged;
+    private final String streamName;
+    volatile VbanPacketizer packetizer;
+    private DatagramSocket socket;
 
     public VbanSender(InetAddress address, int port, String streamName) {
         this.address = address;
         this.port = port;
-        this.packetizer = new VbanPacketizer(streamName, this::send);
+        this.streamName = streamName;
     }
 
     /**
@@ -75,56 +73,50 @@ public final class VbanSender implements MicrophoneSink {
     }
 
     @Override
-    public int open() {
-        closed = false;
+    public synchronized int open() {
+        if (socket != null) return 0;
+        DatagramPacket packet = new DatagramPacket(new byte[0], 0, address, port);
+        final DatagramSocket target;
         try {
-            socket = new DatagramSocket();
-        }
-        catch (SocketException e) {
+            target = new DatagramSocket();
+        } catch (SocketException e) {
             LimeLog.warning("Couldn't open a socket for VBAN: " + e.getMessage());
             return R.string.microphone_vban_failed;
         }
-        packet = new DatagramPacket(new byte[0], 0, address, port);
-        packetizer.reset();
-        sendFailureLogged = false;
+        // Give each generation its own PCM buffer, packet and socket. A writer still
+        // unwinding after close must never touch the next generation's microphone.
+        socket = target;
+        packetizer = new VbanPacketizer(streamName, new VbanPacketizer.PacketSink() {
+            private boolean sendFailureLogged;
+            @Override public void onPacket(byte[] buffer, int length) {
+                if (target.isClosed()) return;
+                packet.setData(buffer, 0, length);
+                try {
+                    target.send(packet);
+                } catch (IOException e) {
+                    if (!target.isClosed() && !sendFailureLogged) {
+                        sendFailureLogged = true;
+                        LimeLog.warning("VBAN send failed: " + e.getMessage());
+                    }
+                }
+            }
+        });
         LimeLog.info("Sending the microphone to VBAN receiver " + address.getHostAddress() + ":" + port);
         return 0;
     }
 
     @Override
     public void write(short[] pcm, int samples) {
-        if (socket == null || closed) {
-            return;
-        }
-        packetizer.write(pcm, samples);
+        VbanPacketizer current = packetizer;
+        if (current != null) current.write(pcm, samples);
     }
 
-    private void send(byte[] buffer, int length) {
-        DatagramSocket target = socket;
-        if (target == null || closed) {
-            return;
-        }
-        packet.setData(buffer, 0, length);
-        try {
-            target.send(packet);
-        }
-        catch (IOException e) {
-            // Usually the network dropped for a moment; keep trying with the next packet
-            if (!sendFailureLogged) {
-                sendFailureLogged = true;
-                LimeLog.warning("VBAN send failed: " + e.getMessage());
-            }
-        }
-    }
-
-    // Can run while the capture thread is still sending (stop() gives up waiting for it after 2 s
-    // on a stalled network), so the socket stays set: a send on a closed socket just fails quietly
     @Override
-    public void close() {
-        closed = true;
-        DatagramSocket target = socket;
-        if (target != null) {
-            target.close();
+    public synchronized void close() {
+        packetizer = null;
+        if (socket != null) {
+            socket.close();
+            socket = null;
         }
     }
 

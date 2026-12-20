@@ -34,6 +34,22 @@ import org.robolectric.annotation.GraphicsMode;
 // AppView's settings read MoonBridge's constants; instrumenting it skips loading the native library
 @Config(sdk = 36, instrumentedPackages = {"com.limelight.nvstream.jni"})
 public class GameScreenSizesTest {
+    @Test public void absentServiceCannotStartABindingWorker() {
+        ActivityController<AppView> controller = open("GAMING-PC");
+        try {
+            android.content.ServiceConnection connection =
+                    org.robolectric.util.ReflectionHelpers.getField(controller.get(), "serviceConnection");
+            connection.onServiceDisconnected(null);
+            connection.onServiceConnected(null, null);
+            org.junit.Assert.assertNull(org.robolectric.util.ReflectionHelpers.getField(
+                    controller.get(), "bindingWorker"));
+            org.junit.Assert.assertNull(org.robolectric.util.ReflectionHelpers.getField(
+                    controller.get(), "managerBinder"));
+        } finally {
+            controller.pause().stop().destroy();
+        }
+    }
+
     @Test
     public void theWordmarkChangesSizeAt360dpWide() {
         // A phone held upright, then a window under 360 dp wide (split screen, a pop-up window

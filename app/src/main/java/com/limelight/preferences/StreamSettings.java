@@ -297,7 +297,7 @@ public class StreamSettings extends Activity {
 
             prefs.edit()
                     .putInt(PreferenceConfiguration.BITRATE_PREF_STRING,
-                            PreferenceConfiguration.getDefaultBitrate(res, fps))
+                            PreferenceConfiguration.getDefaultBitrate(getActivity(), res, fps))
                     .apply();
         }
 
@@ -913,11 +913,12 @@ public class StreamSettings extends Activity {
                 return true;
             });
 
-            // The source offer GPL-3.0 asks for: the tagged code this release was built from
+            // Candidate builds have a version suffix with no corresponding release tag.
             sourcePref.setSummary(getString(R.string.summary_about_source, BuildConfig.VERSION_NAME));
             sourcePref.setOnPreferenceClickListener(preference -> {
                 HelpLauncher.launchUrl(getActivity(),
-                        "https://github.com/Gustavo14832/MiWire/tree/v" + BuildConfig.VERSION_NAME);
+                        "https://github.com/Gustavo14832/MiWire/" + sourceReference(BuildConfig.GIT_COMMIT,
+                                BuildConfig.VERSION_NAME));
                 return true;
             });
 
@@ -931,6 +932,11 @@ public class StreamSettings extends Activity {
                         .putExtra(OpenSourceActivity.EXTRA_PAGE, OpenSourceActivity.PAGE_LICENCES));
                 return true;
             });
+        }
+
+        static String sourceReference(String commit, String version) {
+            if (commit != null && commit.matches("[a-fA-F0-9]{7,40}")) return "commit/" + commit;
+            return version.matches("[0-9]+\\.[0-9]+\\.[0-9]+") ? "tree/v" + version : "tree/main";
         }
 
         private void initializeKeyboardAccessibilityPreference() {

@@ -240,6 +240,7 @@ public class MicrophoneCaptureManager {
         short[] readBuffer = new short[Math.min(bufferSamples, FRAME_SIZE)];
         int pendingPeak = 0;
         double pendingRms = 0.0;
+        SignalStats signalStats = new SignalStats();
         long lastUpdateTime = SystemClock.elapsedRealtime();
         int readErrors = 0;
 
@@ -269,7 +270,7 @@ public class MicrophoneCaptureManager {
                 continue;
             }
 
-            SignalStats signalStats = calculateSignalStats(readBuffer, samplesRead);
+            calculateSignalStats(readBuffer, samplesRead, signalStats);
             if (signalStats.peak > pendingPeak) {
                 pendingPeak = signalStats.peak;
             }
@@ -478,7 +479,7 @@ public class MicrophoneCaptureManager {
         return context.getString(resId);
     }
 
-    private static SignalStats calculateSignalStats(short[] samples, int sampleCount) {
+    static void calculateSignalStats(short[] samples, int sampleCount, SignalStats signalStats) {
         int peak = 0;
         double sumSquares = 0.0;
 
@@ -490,10 +491,8 @@ public class MicrophoneCaptureManager {
             sumSquares += (double) sample * sample;
         }
 
-        SignalStats signalStats = new SignalStats();
         signalStats.peak = peak;
         signalStats.rms = sampleCount > 0 ? Math.sqrt(sumSquares / sampleCount) : 0.0;
-        return signalStats;
     }
 
     private static double calculatePreviewLevel(int peak, double rms) {
@@ -540,7 +539,7 @@ public class MicrophoneCaptureManager {
         }
     }
 
-    private static final class SignalStats {
+    static final class SignalStats {
         int peak;
         double rms;
     }

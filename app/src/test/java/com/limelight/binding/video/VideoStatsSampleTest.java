@@ -4,6 +4,28 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class VideoStatsSampleTest {
+    @Test public void emptyWindowsAndLongSessionTotalsRemainValid() {
+        VideoStats stats = new VideoStats();
+        assertEquals(0f, stats.framePercentage(0), 0f);
+        stats.totalFrames = 200;
+        assertEquals(1.5f, stats.framePercentage(3), 0f);
+        stats.totalHostProcessingLatency = Integer.MAX_VALUE;
+        VideoStats next = new VideoStats();
+        next.totalHostProcessingLatency = 17;
+        stats.add(next);
+        assertEquals((long) Integer.MAX_VALUE + 17, stats.totalHostProcessingLatency);
+    }
+    @Test public void fpsUsesTheSharedWindowBoundary() {
+        VideoStats window = new VideoStats();
+        window.measurementStartTimestamp = 25_000;
+        window.totalFrames = window.totalFramesReceived = 120;
+        window.totalFramesRendered = 118;
+        VideoStatsFps fps = window.getFps(27_000);
+        assertEquals(60f, fps.receivedFps, 0f);
+        assertEquals(59f, fps.renderedFps, 0f);
+        assertEquals(0f, window.getFps(25_000).renderedFps, 0f);
+    }
+
     @Test public void unmeasuredFramesDoNotLowerTheMediaCodecMean() {
         VideoStats window = new VideoStats();
         window.totalFramesReceived = 10;

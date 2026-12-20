@@ -21,7 +21,7 @@ public final class AdpfHelper {
     private final long targetWorkDurationNs;
 
     private PerformanceHintManager.Session session;
-    private boolean unsupported;
+    private volatile boolean unsupported;
     private volatile int[] tids = new int[0];
     private boolean tidsDirty;
 
@@ -52,6 +52,10 @@ public final class AdpfHelper {
         System.arraycopy(existing, 0, updated, 0, existing.length);
         updated[existing.length] = tid;
         return updated;
+    }
+
+    public boolean isAvailable() {
+        return !unsupported;
     }
 
     public void registerCurrentThread() {

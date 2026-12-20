@@ -29,6 +29,7 @@ android {
         // MiWire version. Carries on above v0.3.0 (321) so all com.miwire builds upgrade cleanly in place.
         versionName "0.4.0"
         versionCode = 326
+        buildConfigField "boolean", "DIRECT_BOX_PROFILE", "false"
         if (boxLocal) {
             ndk.abiFilters.add('armeabi-v7a')
         }
@@ -250,7 +251,7 @@ android {
 
     externalNativeBuild {
         ndkBuild {
-            path "src/main/jni/Android.mk"
+            if (!boxLocal || !project.hasProperty("miwireBoxLibs")) path "src/main/jni/Android.mk"
         }
     }
 
@@ -266,6 +267,7 @@ android {
     // and libadrenotools custom driver loader (see src/main/jni/adrenotools/build_libadrenotools.sh)
     sourceSets {
         main {
+            if (boxLocal && project.hasProperty('miwireBoxLibs')) jniLibs.srcDirs = [rootProject.file(project.property('miwireBoxLibs'))]
             jniLibs.srcDirs += 'src/main/jni/pyrowave/lib'
             jniLibs.srcDirs += 'src/main/jni/adrenotools/lib'
         }

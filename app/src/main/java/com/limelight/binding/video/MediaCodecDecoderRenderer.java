@@ -8,6 +8,9 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -24,7 +27,6 @@ import com.limelight.nvstream.jni.MoonBridge;
 import com.limelight.preferences.PreferenceConfiguration;
 import com.limelight.utils.TrafficStatsHelper;
 
-import android.annotation.TargetApi;
 import android.app.Activity;
 import android.content.Context;
 import android.media.MediaCodec;
@@ -67,6 +69,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     private Thread rendererThread;
     private boolean needsSpsBitstreamFixup, isExynos4;
     private boolean adaptivePlayback, directSubmit, fusedIdrFrame;
+    private final boolean separateBoxInput;
+    private final ThreadPoolExecutor overlayWorker;
     private boolean constrainedHighProfile;
     private boolean refFrameInvalidationAvc, refFrameInvalidationHevc, refFrameInvalidationAv1;
     private byte optimalSlicesPerFrame;
@@ -111,11 +115,25 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     private static final int EXCEPTION_REPORT_DELAY_MS = 3000;
 
     private VideoStats activeWindowVideoStats;
+    // Output and input run on different threads. Only the input thread rotates stats windows.
+    private final AtomicInteger decodedCount = new AtomicInteger();
+    private final BoxTrace.Toggle traceToggle = new BoxTrace.Toggle();
+    public boolean supportsBoxDiagnostics() { return separateBoxInput; }
+    public BoxTrace trace() { return traceToggle.active(); }
+    public void traceSurface(boolean enabled) { traceToggle.set(separateBoxInput && enabled); }
+    public boolean tracingSurface() { return trace() != null; }
+    public PacingStats.Snapshot surfaceSample() {
+        PacingStats surface = surfacePacingStats;
+        return surface == null ? new PacingStats.Snapshot() : surface.snapshot();
+    }
+    private final AtomicInteger directFramesReleased = new AtomicInteger();
     private VideoStats lastWindowVideoStats;
     private VideoStats globalVideoStats;
 
     private long lastTimestampUs;
-    private int lastFrameNumber;
+    private final BoxRtpClock boxRtpClock = new BoxRtpClock();
+    private final FrameSequence frameSequence = new FrameSequence();
+    private boolean windowStarted;
     private int refreshRate;
     private PreferenceConfiguration prefs;
 
@@ -131,7 +149,18 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     private static final int SYNC_LFR_MAX_DRAIN_PER_FRAME = 4;
     private final NanoPacer nanoPacer = new NanoPacer();
     private final NanoPacer.LatestOutput nanoLatest = new NanoPacer.LatestOutput();
-    private float displayRefreshRateHz;
+    private volatile float displayRefreshRateHz;
+    private final BoxCadence boxCadence = new BoxCadence();
+    private volatile boolean boxRecovery, boxReserve;
+    private volatile boolean boxProtectEdge = true;
+    public void boxProtectEdge(boolean enabled) { boxProtectEdge = enabled; }
+    public boolean boxProtectEdge() { return boxProtectEdge; }
+    public void boxRecovery(boolean enabled) { boxRecovery = enabled; }
+    public void boxReserve(boolean enabled) { boxReserve = enabled; }
+    public boolean boxRecovery() { return boxRecovery; }
+    public boolean boxReserve() { return boxReserve; }
+    private float lastTimelineHz;
+    public float boxHz() { return displayRefreshRateHz; }
     private final NanoPacer.OutputCallbacks nanoPacerCallbacks = new NanoPacer.OutputCallbacks() {
         @Override
         public int nextOutputIndex(BufferInfo info, int timeoutUs) {
@@ -156,12 +185,15 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     private int frameIntervalCount;
     private int frameIntervalNext;
     private long lastFrameArrivalNs;
+    private boolean releaseStatsActive;
+    private boolean measuringInputWork;
+    private final FrameArrivalTiming frameArrivalTiming = new FrameArrivalTiming();
 
     private void recordFrameArrival(long nowNs) {
         if (lastFrameArrivalNs != 0) {
             long intervalNs = nowNs - lastFrameArrivalNs;
-            // A gap over a second is a pause (stream start, a menu), not a slow frame
-            if (intervalNs > 0 && intervalNs < 1_000_000_000L) {
+            // Keep long stalls in the arrival statistics, just like presentation intervals.
+            if (intervalNs > 0) {
                 frameIntervalsNs[frameIntervalNext] = intervalNs;
                 frameIntervalNext = (frameIntervalNext + 1) % FRAME_INTERVAL_SAMPLES;
                 frameIntervalCount = Math.min(frameIntervalCount + 1, FRAME_INTERVAL_SAMPLES);
@@ -188,10 +220,10 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     }
 
     // Async decode (from Artemide, opt-in): MediaCodec reports ready input and output buffers
-    // through callbacks instead of being polled. Only used by the direct renderer without host
-    // frame timing, decided each time the decoder is configured.
+    // through callbacks instead of being polled. The direct Mi Box pacer can consume either.
     private final AsyncCodecAdapter asyncCodec = new AsyncCodecAdapter();
     private volatile boolean useAsyncCodec;
+    private boolean asyncRejectedByCodec;
     private final AsyncCodecAdapter.OutputRelease asyncOutputRelease =
             (codec, index) -> codec.releaseOutputBuffer(index, false);
     private final AsyncCodecAdapter.Callbacks asyncCallbacks = new AsyncCodecAdapter.Callbacks() {
@@ -242,6 +274,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     private final AtomicLong pendingInputWorkNs = new AtomicLong();
     private final AtomicLong pendingReleaseWorkNs = new AtomicLong();
     private long inputBufferWaitNs;
+    private volatile PacingStats surfacePacingStats;
+    private volatile String directOutputGeometry;
     private final PacingStats pacingStats = new PacingStats();
 
     // Vulkan renderer, when selected and it started on this device
@@ -260,6 +294,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
     // Direct renderer in the host frame timing pacing mode
     private HostFrameTimeline hostFrameTimeline;
+    private long directCadencePeriodNs;
+    private final HostFrameTimeline.DisplayClock displayClock = new HostFrameTimeline.DisplayClock();
 
     private MediaCodecInfo findAvcDecoder() {
         MediaCodecInfo decoder = MediaCodecHelper.findProbableSafeDecoder("video/avc", MediaCodecInfo.CodecProfileLevel.AVCProfileHigh);
@@ -439,7 +475,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         if (PreferenceConfiguration.isHostTimedPacing(prefs.framePacing)) {
             int jb = prefs.framePacing == PreferenceConfiguration.FRAME_PACING_MIBOX_60HZ
                     ? PreferenceConfiguration.JITTER_BUFFER_LOW_LATENCY : prefs.jitterBuffer;
-            hostFrameTimeline = new HostFrameTimeline(getDisplayRefreshRate(), jb);
+            hostFrameTimeline = new HostFrameTimeline(getDisplayRefreshRate(), jb,
+                    prefs.framePacing == PreferenceConfiguration.FRAME_PACING_MIBOX_60HZ);
         }
 
         this.activeWindowVideoStats = new VideoStats();
@@ -537,6 +574,16 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             directSubmit = false;
             LimeLog.info("Not using direct submit, since the stream may be PyroWave");
         }
+
+        // Direct presentation can still use the native VideoDec thread. A codec stall
+        // must not stop VideoRecv from draining the UDP socket during the next burst.
+        separateBoxInput = useSeparateBoxInput(prefs);
+        boxRecovery = separateBoxInput;
+        if (separateBoxInput) {
+            directSubmit = false;
+            LimeLog.info("Mi Box 60 Hz: separate video receive and decoder input");
+        }
+        overlayWorker = separateBoxInput ? newOverlayWorker() : null;
 
         // Use the largest slices per frame preference across the candidate decoders
         optimalSlicesPerFrame = (byte)Math.max(avcOptimalSlicesPerFrame, Math.max(hevcOptimalSlicesPerFrame, av1OptimalSlicesPerFrame));
@@ -658,6 +705,13 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
     public int getActiveVideoFormat() {
         return this.videoFormat;
+    }
+
+    public void setDirectOutputGeometry(int surfaceWidth, int surfaceHeight, int screenWidth, int screenHeight) {
+        if (surfaceWidth > 0 && surfaceHeight > 0) {
+            directOutputGeometry = context.getString(R.string.perf_overlay_direct_output,
+                    surfaceWidth, surfaceHeight, screenWidth, screenHeight);
+        }
     }
 
     private MediaFormat createBaseMediaFormat(String mimeType) {
@@ -812,16 +866,99 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
         Surface decoderSurface = vulkanRenderer != null ? vulkanRenderer.getDecoderSurface() : outputSurface;
 
-        // Async decode needs its callbacks installed before configure(). The Vulkan renderer and
-        // host frame timing keep the polling path they were written for.
-        useAsyncCodec = prefs.asyncDecode && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
-                vulkanRenderer == null && hostFrameTimeline == null;
-        if (useAsyncCodec) {
-            asyncCodec.setPreferLowerDelays(prefs.asyncLfr);
-            asyncCodec.attachIfNeeded(videoDecoder, Process.THREAD_PRIORITY_URGENT_DISPLAY, asyncCallbacks, asyncOutputRelease);
-            LimeLog.info("Async decode enabled" + (prefs.asyncLfr ? " with LFR" : ""));
+        useAsyncCodec = false;
+        if (prefs.asyncDecode && !asyncRejectedByCodec &&
+                supportsAsyncDecode(prefs.framePacing, vulkanRenderer != null, Build.VERSION.SDK_INT)) {
+            asyncCodec.setPreferLowerDelays(usesAsyncLfr(prefs.asyncLfr, prefs.framePacing));
+            useAsyncCodec = asyncCodec.attachIfNeeded(videoDecoder, Process.THREAD_PRIORITY_URGENT_DISPLAY,
+                    asyncCallbacks, asyncOutputRelease);
+            if (!useAsyncCodec) {
+                asyncRejectedByCodec = true;
+                LimeLog.warning("Async callback unavailable, using synchronous decode");
+            }
         }
 
+        try {
+            configureAndStartMediaCodec(format, decoderSurface, outputSurface);
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            if (!useAsyncCodec) throw e;
+            LimeLog.warning("Codec rejected async setup, retrying synchronously: " + e);
+            detachAsyncCodec();
+            useAsyncCodec = false;
+            asyncRejectedByCodec = true;
+            videoDecoder.reset();
+            configureAndStartMediaCodec(format, decoderSurface, outputSurface);
+        }
+
+        MediaCodecHelper.applyLowLatencyAfterStart(videoDecoder);
+        if (useAsyncCodec) {
+            LimeLog.info("Async decode enabled" + (usesAsyncLfr(prefs.asyncLfr, prefs.framePacing) ? " with LFR" : ""));
+        }
+        surfacePacingStats = null;
+        surfaceListenerRequested = false;
+        updateSurfaceListener();
+    }
+
+    // Only the codec setup and output threads change the listener. The UI just publishes
+    // the new preference. Avoid callbacks while the HUD is off and discard old samples.
+    private boolean surfaceListenerRequested;
+
+    private void updateSurfaceListener() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || USE_FRAME_RENDER_TIME ||
+                vulkanRenderer != null || hostFrameTimeline == null) return;
+        BoxTrace boxTrace = trace();
+        boolean requested = boxTrace != null || (prefs.enablePerfOverlay && !prefs.enablePerfOverlayLite);
+        if (requested == surfaceListenerRequested) return;
+        surfaceListenerRequested = requested;
+        surfacePacingStats = null;
+        if (boxTrace != null) boxTrace.breakSurface();
+        try {
+            if (!requested) {
+                videoDecoder.setOnFrameRenderedListener(null, null);
+                return;
+            }
+            PacingStats surface = new PacingStats();
+            videoDecoder.setOnFrameRenderedListener((codec, ptsUs, renderedNs) -> {
+                if (ptsUs != Long.MAX_VALUE && surface == surfacePacingStats) {
+                    surface.recordPresent(renderedNs);
+                    BoxTrace current = trace();
+                    if (current != null) current.presented(ptsUs, renderedNs);
+                }
+            }, null);
+            surfacePacingStats = surface;
+        } catch (IllegalStateException | IllegalArgumentException e) {
+            // An unsupported metric must not interrupt playback or retry on every frame.
+            LimeLog.warning("Surface timing unavailable: " + e);
+        }
+    }
+
+    static boolean useSeparateBoxInput(PreferenceConfiguration config) {
+        return config.framePacing == PreferenceConfiguration.FRAME_PACING_MIBOX_60HZ &&
+                config.videoRenderer == PreferenceConfiguration.VideoRendererOption.DIRECT &&
+                config.width == 1920 && config.height == 1080 && config.fps == 60 &&
+                config.warpFactor == 1 && config.videoFormat != PreferenceConfiguration.FormatOption.FORCE_PYROWAVE;
+    }
+
+    // No pending work and no caller-runs fallback. Skip a stale HUD tick if the previous
+    // sample is still busy. The worker exits automatically when the panel is hidden.
+    static ThreadPoolExecutor newOverlayWorker() {
+        return new ThreadPoolExecutor(0, 1, 5, TimeUnit.SECONDS, new SynchronousQueue<>(),
+                task -> new Thread(() -> {
+                    Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND);
+                    task.run();
+                }, "MiWire-HUD"), new ThreadPoolExecutor.DiscardPolicy());
+    }
+
+    static boolean supportsAsyncDecode(int framePacing, boolean vulkan, int sdk) {
+        return sdk >= Build.VERSION_CODES.M && !vulkan &&
+                framePacing != PreferenceConfiguration.FRAME_PACING_HOST_TIMED;
+    }
+
+    static boolean usesAsyncLfr(boolean enabled, int framePacing) {
+        return enabled && !PreferenceConfiguration.isHostTimedPacing(framePacing);
+    }
+
+    private void configureAndStartMediaCodec(MediaFormat format, Surface decoderSurface, Surface outputSurface) {
         videoDecoder.configure(format, decoderSurface, null, 0);
 
         // The stream's frame rate on the surface, for the direct renderer. The Vulkan renderer paces
@@ -840,16 +977,10 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         spsBuffers.clear();
         ppsBuffers.clear();
 
-        // This will contain the actual accepted input format attributes
         inputFormat = videoDecoder.getInputFormat();
-        LimeLog.info("Input format: "+inputFormat);
-
+        LimeLog.info("Input format: " + inputFormat);
         videoDecoder.setVideoScalingMode(MediaCodec.VIDEO_SCALING_MODE_SCALE_TO_FIT);
-
-        // Start the decoder
         videoDecoder.start();
-        MediaCodecHelper.applyLowLatencyAfterStart(videoDecoder);
-
     }
 
     private boolean tryConfigureDecoder(MediaCodecInfo selectedDecoderInfo, MediaFormat format, boolean throwOnCodecError) {
@@ -876,6 +1007,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             }
         } finally {
             if (!configured && videoDecoder != null) {
+                detachAsyncCodec();
+                useAsyncCodec = false;
                 videoDecoder.release();
                 videoDecoder = null;
             }
@@ -988,7 +1121,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                     long delta = (renderTimeNanos / 1000000L) - (presentationTimeUs / 1000);
                     if (delta >= 0 && delta < 1000) {
                         if (USE_FRAME_RENDER_TIME) {
-                            activeWindowVideoStats.totalTimeMs += delta;
+                            activeWindowVideoStats.totalTimeUs += delta * 1000L;
                         }
                     }
                 }
@@ -1033,6 +1166,10 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         return 0;
     }
 
+    static boolean choreographerUsesCodec(boolean threadStarted, int framePacing) {
+        return threadStarted && framePacing == PreferenceConfiguration.FRAME_PACING_BALANCED;
+    }
+
     // All threads that interact with the MediaCodec instance must call this function regularly!
     private boolean doCodecRecoveryIfRequired(int quiescenceFlag) {
         // NB: We cannot check 'stopping' here because we could end up bailing in a partially
@@ -1044,8 +1181,11 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
         // We need some sort of recovery, so quiesce all threads before starting that
         synchronized (codecRecoveryMonitor) {
-            if (choreographerHandlerThread == null) {
-                // If we have no choreographer thread, we can just mark that as quiesced right now.
+            if (codecRecoveryType.get() == CR_RECOVERY_TYPE_NONE) {
+                return false;
+            }
+            if (!choreographerUsesCodec(choreographerHandlerThread != null, prefs.framePacing)) {
+                // The direct Mi Box VSYNC sampler only reads display timing.
                 codecRecoveryThreadQuiescedFlags |= CR_FLAG_CHOREOGRAPHER;
             }
 
@@ -1058,6 +1198,11 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                 nextInputBufferIndex = -1;
                 outputBufferQueue.clear();
                 submissionTimes.clear();
+                if (separateBoxInput && hostFrameTimeline != null) {
+                    hostFrameTimeline.reset();
+                    boxCadence.reset();
+                    displayClock.reset();
+                }
                 boolean flushed = false;
 
                 // Async decode: drop the buffer indices the callbacks queued, as Artemide does
@@ -1354,7 +1499,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                     videoDecoder.releaseOutputBuffer(nextOutputBuffer, frameTimeNanos);
 
                     lastRenderedFrameTimeNanos = frameTimeNanos;
-                    activeWindowVideoStats.totalFramesRendered++;
+                    directFramesReleased.incrementAndGet();
                     pacingStats.recordPresent(frameTimeNanos);
                     if (adpf != null) {
                         pendingReleaseWorkNs.addAndGet(Math.max(0L, System.nanoTime() - releaseStartNs));
@@ -1381,8 +1526,9 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     }
 
     private void startChoreographerThread() {
-        if (prefs.framePacing != PreferenceConfiguration.FRAME_PACING_BALANCED || vulkanRenderer != null) {
-            // Not using Choreographer in this pacing mode, or the Vulkan renderer paces frames
+        boolean sampleDirectDisplay = (directCadencePeriodNs > 0 || separateBoxInput) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU;
+        if (vulkanRenderer != null || (!sampleDirectDisplay &&
+                prefs.framePacing != PreferenceConfiguration.FRAME_PACING_BALANCED)) {
             return;
         }
 
@@ -1395,7 +1541,37 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         choreographerHandler.post(new Runnable() {
             @Override
             public void run() {
-                Choreographer.getInstance().postFrameCallback(MediaCodecDecoderRenderer.this);
+                if (sampleDirectDisplay) {
+                    startDirectDisplaySampling();
+                } else {
+                    Choreographer.getInstance().postFrameCallback(MediaCodecDecoderRenderer.this);
+                }
+            }
+        });
+    }
+
+    private void startDirectDisplaySampling() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            return;
+        }
+        Choreographer choreographer = Choreographer.getInstance();
+        choreographer.postVsyncCallback(new Choreographer.VsyncCallback() {
+            private int ticks;
+            @Override
+            public void onVsync(Choreographer.FrameData frameData) {
+                // Publish a coherent copy of this callback's timing. The decoder thread
+                // still submits each buffer.
+                if (!stopping) {
+                    if (separateBoxInput && ++ticks >= 30) {
+                        ticks = 0;
+                        float hz = getDisplayRefreshRate();
+                        if (hz > 1f && hz < 500f) displayRefreshRateHz = hz;
+                    }
+                    Choreographer.FrameTimeline timeline = frameData.getPreferredFrameTimeline();
+                    displayClock.publish(
+                            timeline.getExpectedPresentationTimeNanos(), timeline.getDeadlineNanos());
+                    choreographer.postVsyncCallback(this);
+                }
             }
         });
     }
@@ -1416,6 +1592,14 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         if (!(displayRefreshRateHz > 1f)) {
             displayRefreshRateHz = 60f;
         }
+        // Restrict 1:1 correction to Mi Box sessions whose reported mode is close to 60 Hz.
+        directCadencePeriodNs = vulkanRenderer == null &&
+                prefs.framePacing == PreferenceConfiguration.FRAME_PACING_MIBOX_60HZ &&
+                refreshRate == 60 && (separateBoxInput ? BoxCadence.compatible(displayRefreshRateHz) : Math.abs(displayRefreshRateHz - refreshRate) < 1f)
+                ? (long) (1_000_000_000d / displayRefreshRateHz) : 0L;
+        boxCadence.reset();
+        lastTimelineHz = displayRefreshRateHz;
+        displayClock.reset();
         final AdpfHelper adpf = new AdpfHelper(context, AdpfHelper.DEFAULT_CPU_TARGET_NS);
         adpfHelper = adpf;
 
@@ -1470,13 +1654,54 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                                 statsUpdated = true;
                             }
                             else if (hostFrameTimeline != null) {
+                                decodedCount.incrementAndGet();
+                                updateSurfaceListener();
                                 // Show each frame at its host timestamp plus a constant delay.
                                 // SurfaceFlinger holds a frame until then and skips any that a
                                 // newer frame has replaced by the time it's due.
-                                long renderTimeNs = hostFrameTimeline.onFrameDecoded(presentationTimeUs * 1000, System.nanoTime());
-                                videoDecoder.releaseOutputBuffer(lastIndex, renderTimeNs);
-                                pacingStats.recordPresent(System.nanoTime(), presentationTimeUs, prefs.fps);
-                                activeWindowVideoStats.totalFramesRendered++;
+                                float hz = displayRefreshRateHz;
+                                if (separateBoxInput && Math.abs(lastTimelineHz - hz) > 0.01f) {
+                                    hostFrameTimeline = new HostFrameTimeline(hz,
+                                            PreferenceConfiguration.JITTER_BUFFER_LOW_LATENCY, true);
+                                    boxCadence.reset();
+                                    lastTimelineHz = hz;
+                                    directCadencePeriodNs = BoxCadence.compatible(hz) && refreshRate == 60 ?
+                                            (long)(1e9 / hz) : 0;
+                                }
+                                long period = directCadencePeriodNs;
+                                HostFrameTimeline.DisplayTiming timing = period > 0 ? displayClock.read() : null;
+                                long readyNs = System.nanoTime();
+                                boolean recovery = separateBoxInput && boxRecovery;
+                                boolean reserve = separateBoxInput && boxReserve;
+                                long renderTimeNs = hostFrameTimeline.onFrameDecoded(
+                                        presentationTimeUs * 1000, readyNs, period, timing, recovery && !reserve);
+                                BoxTrace boxTrace = trace();
+                                int modeBits = 0;
+                                if (separateBoxInput) {
+                                    boolean edge = boxProtectEdge;
+                                    modeBits = (recovery ? 1 : 0) | (reserve ? 2 : 0) | (edge ? 4 : 0);
+                                    renderTimeNs = boxCadence.plan(presentationTimeUs * 1000, readyNs,
+                                            renderTimeNs, period, timing, recovery, reserve, edge);
+                                }
+                                try {
+                                    videoDecoder.releaseOutputBuffer(lastIndex, renderTimeNs);
+                                } catch (IllegalStateException e) {
+                                    if (boxTrace != null) boxTrace.decoded(presentationTimeUs, dequeueDoneNs);
+                                    hostFrameTimeline.rejectedRelease();
+                                    boxCadence.reset();
+                                    throw e;
+                                }
+                                boolean trackReleases = !separateBoxInput ||
+                                        (prefs.enablePerfOverlay && !prefs.enablePerfOverlayLite);
+                                if (boxTrace != null || trackReleases) {
+                                    long releasedNs = System.nanoTime();
+                                    if (boxTrace != null) boxTrace.output(presentationTimeUs, dequeueDoneNs,
+                                            releasedNs, renderTimeNs, hz, readyNs, timing, boxCadence.insetNs(), modeBits);
+                                    if (trackReleases) pacingStats.recordPresent(releasedNs, presentationTimeUs, prefs.fps);
+                                }
+                                if (!trackReleases && releaseStatsActive) pacingStats.reset();
+                                releaseStatsActive = trackReleases;
+                                directFramesReleased.incrementAndGet();
                             }
                             // Render the latest frame now if frame pacing isn't in balanced mode
                             else if (prefs.framePacing != PreferenceConfiguration.FRAME_PACING_BALANCED) {
@@ -1531,13 +1756,13 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                                 }
 
                                 pacingStats.recordPresent(System.nanoTime(), presentationTimeUs, prefs.fps);
-                                activeWindowVideoStats.totalFramesRendered++;
+                                directFramesReleased.incrementAndGet();
                             }
                             else {
                                 // For balanced frame pacing case, the Choreographer callback will handle rendering.
                                 // We just put all frames into the output buffer queue and let it handle things.
 
-                                if (prefs.syncLfr) {
+                                if (!useAsyncCodec && prefs.syncLfr) {
                                     // Sync LFR (from Artemide): if newer frames are already decoded, this
                                     // one is stale, so keep only the newest. Bounded so the renderer can't
                                     // chase a decoder that keeps producing frames.
@@ -1584,9 +1809,11 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                             if (!statsUpdated) {
                                 updateDecodeLatencyStats(presentationTimeUs, dequeueDoneNs);
                             }
-                            long outputCpuWorkNs = Math.max(0L, System.nanoTime() - dequeueDoneNs);
-                            adpf.reportFrameWorkDuration(
-                                    pendingInputWorkNs.getAndSet(0L) + pendingReleaseWorkNs.getAndSet(0L) + outputCpuWorkNs);
+                            if (adpf.isAvailable()) {
+                                long outputCpuWorkNs = Math.max(0L, System.nanoTime() - dequeueDoneNs);
+                                adpf.reportFrameWorkDuration(
+                                        pendingInputWorkNs.getAndSet(0L) + pendingReleaseWorkNs.getAndSet(0L) + outputCpuWorkNs);
+                            }
                         } else {
                             switch (outIndex) {
                                 case MediaCodec.INFO_TRY_AGAIN_LATER:
@@ -1637,11 +1864,11 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
         try {
             // Both codec modes must allow the output watchdog to quiesce the input thread.
-            long waitStartNs = System.nanoTime();
             if (nextInputBufferIndex < 0) {
+                long waitStartNs = measuringInputWork ? System.nanoTime() : 0;
                 nextInputBufferIndex = inputPoller.next(prefetch, startTime);
+                if (measuringInputWork) inputBufferWaitNs += Math.max(0L, System.nanoTime() - waitStartNs);
             }
-            inputBufferWaitNs += Math.max(0L, System.nanoTime() - waitStartNs);
 
             // Get the backing ByteBuffer for the input buffer index
             if (nextInputBufferIndex >= 0) {
@@ -1710,6 +1937,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     public void prepareForStop() {
         // Let the decoding code know to ignore codec exceptions now
         stopping = true;
+
+        if (overlayWorker != null) overlayWorker.shutdownNow();
 
         // Halt the rendering thread
         if (rendererThread != null) {
@@ -1880,8 +2109,9 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         // We must propagate the return value here in order to properly handle
         // codec recovery happening in fetchNextInputBuffer(). If we don't, we'll
         // never get an IDR frame to complete the recovery process.
-        boolean prefetch = directSubmit && vulkanRenderer != null &&
-                prefs.framePacing == PreferenceConfiguration.FRAME_PACING_MIBOX_60HZ &&
+        // Only probe here. If nothing is ready, the next real submit waits normally.
+        boolean prefetch = (separateBoxInput || (directSubmit && vulkanRenderer != null &&
+                prefs.framePacing == PreferenceConfiguration.FRAME_PACING_MIBOX_60HZ)) &&
                 (codecFlags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0;
         return fetchNextInputBuffer(prefetch);
     }
@@ -1909,7 +2139,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                                 long receiveTimeUs, long enqueueTimeUs, long presentationTimeUs,
                                 int[] missingRanges, int[] recordStarts, int partialKind) {
         final AdpfHelper adpf = adpfHelper;
-        if (adpf == null || pyrowave) {
+        if (adpf == null || pyrowave || !adpf.isAvailable()) {
             return submitDecodeUnitInternal(decodeUnitData, decodeUnitLength, decodeUnitType,
                     frameNumber, frameType, frameHostProcessingLatency, receiveTimeUs, enqueueTimeUs,
                     presentationTimeUs, missingRanges, recordStarts, partialKind);
@@ -1917,14 +2147,168 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
         adpf.registerCurrentThread();
         inputBufferWaitNs = 0L;
+        measuringInputWork = true;
         final long submitStartNs = System.nanoTime();
         try {
             return submitDecodeUnitInternal(decodeUnitData, decodeUnitLength, decodeUnitType,
                     frameNumber, frameType, frameHostProcessingLatency, receiveTimeUs, enqueueTimeUs,
                     presentationTimeUs, missingRanges, recordStarts, partialKind);
         } finally {
+            measuringInputWork = false;
             pendingInputWorkNs.addAndGet(Math.max(0L, System.nanoTime() - submitStartNs - inputBufferWaitNs));
         }
+    }
+
+    private void formatOverlay(VideoStats lastTwo, VideoStatsFps fps, String decoder,
+                               float decodeTimeMs, long rttInfo, FrameArrivalTiming.Gap longestArrivalGap,
+                               long[] frameIntervalsNs, int frameIntervalCount, float smoothedFpsVariance,
+                               VulkanRendererBridge vulkan) {
+        // Network bandwidth in Mbps since the last update (unknown on the first one)
+        int uid = Process.myUid();
+        float realtimeNetData = networkRate.update(TrafficStatsHelper.getPackageRxBytes(uid),
+                TrafficStatsHelper.getPackageTxBytes(uid), SystemClock.elapsedRealtime());
+
+        float droppedPercent = lastTwo.framePercentage(lastTwo.framesLost);
+
+        if (prefs.enablePerfOverlay && prefs.enablePerfOverlayLite) {
+            // Artemide's Lite mode: one line of data rate, ping, decode time, dropped frames and FPS
+            StringBuilder lite = new StringBuilder();
+            if (realtimeNetData >= 0) {
+                lite.append(context.getString(R.string.perf_overlay_lite_bandwidth, realtimeNetData)).append(" \u00b7 ");
+            }
+            lite.append(StreamNetworkStatus.formatRtt(context, rttInfo, true, decodeTimeMs)).append(" \u00b7 ");
+            lite.append(context.getString(R.string.perf_overlay_lite_loss, droppedPercent)).append(" \u00b7 ");
+            lite.append(context.getString(R.string.perf_overlay_lite_fps, separateBoxInput ? fps.renderedFps : fps.totalFps));
+            float low = onePercentLowFps(frameIntervalsNs, frameIntervalCount);
+            if (low > 0) {
+                lite.append(context.getString(R.string.perf_overlay_lite_one_percent_low, low));
+            }
+            if (perfListener != null) {
+                perfListener.onPerfUpdate(lite.toString());
+            }
+        }
+        else {
+            // The renderer's fixed details go with the decoder's on the first line, and its
+            // pacing numbers on the last
+            String rendererText = vulkan != null ? vulkan.getRendererText() : null;
+            String pacingText = vulkan != null ? vulkan.getPacingText() : null;
+
+            StringBuilder sb = new StringBuilder();
+            sb.append(context.getString(R.string.perf_overlay_decoder, decoder));
+            if (rendererText != null && !rendererText.isEmpty()) {
+                sb.append(" \u00b7 ").append(rendererText);
+            }
+            sb.append('\n');
+            sb.append(context.getString(separateBoxInput ? R.string.box_total : R.string.perf_overlay_streamdetails, initialWidth + "x" + initialHeight, fps.totalFps)).append('\n');
+            String outputGeometry = directOutputGeometry;
+            if (vulkan == null && !pyrowave && outputGeometry != null) {
+                sb.append(outputGeometry).append('\n');
+            }
+            int fpsLabel = vulkan == null ? R.string.perf_overlay_direct_fps : R.string.perf_overlay_fps;
+            if (separateBoxInput) {
+                sb.append(context.getString(R.string.box_pipeline, fps.receivedFps, fps.decodedFps, fps.renderedFps));
+            } else {
+                sb.append(context.getString(fpsLabel, fps.receivedFps, fps.renderedFps, smoothedFpsVariance));
+            }
+            float low = onePercentLowFps(frameIntervalsNs, frameIntervalCount);
+            if (low > 0) {
+                sb.append(context.getString(R.string.perf_overlay_one_percent_low, low));
+            }
+            sb.append('\n');
+            if (longestArrivalGap != null) {
+                sb.append(context.getString(R.string.perf_overlay_arrival_gap,
+                        longestArrivalGap.hostUs() < 0 ? "—" :
+                                String.format(Locale.US, "%.1f", longestArrivalGap.hostUs() / 1000.0),
+                        longestArrivalGap.receiveUs() / 1000.0, longestArrivalGap.assembledUs() / 1000.0,
+                        longestArrivalGap.submitUs() / 1000.0, longestArrivalGap.frameStep())).append('\n');
+                if (longestArrivalGap.assemblyDurationUs() >= 0 && longestArrivalGap.handoffDurationUs() >= 0) {
+                    sb.append(context.getString(R.string.box_frame_durations,
+                            longestArrivalGap.assemblyDurationUs() / 1000.0,
+                            longestArrivalGap.handoffDurationUs() / 1000.0)).append('\n');
+                }
+            }
+            if (pyrowave) {
+                // Only PyroWave delivers frames with gaps in them
+                sb.append(context.getString(R.string.perf_overlay_netdrops_partial,
+                        droppedPercent,
+                        lastTwo.framePercentage(lastTwo.framesPartial))).append('\n');
+            }
+            else {
+                sb.append(context.getString(R.string.perf_overlay_netdrops, droppedPercent)).append('\n');
+            }
+            sb.append(StreamNetworkStatus.formatRtt(context, rttInfo, false, decodeTimeMs)).append('\n');
+
+            if (realtimeNetData >= 0) {
+                sb.append(context.getString(R.string.perf_overlay_bandwidth, realtimeNetData)).append('\n');
+            }
+
+            if (lastTwo.framesWithHostProcessingLatency > 0) {
+                sb.append(context.getString(R.string.perf_overlay_hostprocessinglatency,
+                        (float)lastTwo.minHostProcessingLatency / 10,
+                        (float)lastTwo.maxHostProcessingLatency / 10,
+                        (float)lastTwo.totalHostProcessingLatency / 10 / lastTwo.framesWithHostProcessingLatency)).append('\n');
+            }
+            if (!pyrowave) {
+                int mode = !useAsyncCodec ? R.string.perf_overlay_codec_sync :
+                        usesAsyncLfr(prefs.asyncLfr, prefs.framePacing)
+                                ? R.string.perf_overlay_codec_async_lfr : R.string.perf_overlay_codec_async;
+                sb.append(context.getString(mode)).append('\n');
+            }
+            if (!pyrowave && lastTwo.decoderSamples == 0) {
+                sb.append(context.getString(R.string.perf_overlay_codec_wait));
+            } else if (!pyrowave) {
+                sb.append(context.getString(R.string.perf_overlay_codec_samples, decodeTimeMs,
+                        lastTwo.decoderPeakNs / 1_000_000.0, lastTwo.decoderSamples));
+            } else {
+                sb.append(context.getString(R.string.perf_overlay_dectime, decodeTimeMs));
+            }
+            if (pacingText != null) {
+                // The buffer on the pacing line, and the lock state and skipped frames below
+                // it, like the stream details below the decoder
+                int split = pacingText.indexOf('\n');
+                String headline = split >= 0 ? pacingText.substring(0, split) : pacingText;
+                String details = split >= 0 ? pacingText.substring(split + 1) : "";
+                if (!headline.isEmpty()) {
+                    sb.append('\n').append(context.getString(R.string.perf_overlay_pacing, headline));
+                    if (!details.isEmpty()) {
+                        sb.append('\n').append(context.getString(R.string.perf_overlay_pacing_details, details));
+                    }
+                }
+                else if (!details.isEmpty()) {
+                    sb.append('\n').append(context.getString(R.string.perf_overlay_pacing, details));
+                }
+            }
+            else {
+                PacingStats.Snapshot pacingSnap = pacingStats.snapshot();
+                if (pacingSnap.sampleCount >= 16) {
+                    sb.append('\n').append(context.getString(hostFrameTimeline != null && vulkan == null
+                            ? R.string.perf_overlay_release_intervals : R.string.perf_overlay_pacing,
+                            String.format(Locale.US, "p50/95/99 %.1f/%.1f/%.1f ms",
+                                    pacingSnap.p50Ms, pacingSnap.p95Ms, pacingSnap.p99Ms)));
+                }
+            }
+            PacingStats surface = surfacePacingStats;
+            if (surface != null) {
+                float hz = displayRefreshRateHz > 1f ? displayRefreshRateHz : 60f;
+                PacingStats.Snapshot shown = surface.snapshot(1500f / hz);
+                if (shown.sampleCount >= 16) {
+                    sb.append('\n').append(context.getString(R.string.perf_overlay_surface_intervals,
+                            shown.p50Ms, shown.p95Ms, shown.p99Ms, shown.sampleCount, shown.fps));
+                    sb.append('\n').append(context.getString(R.string.perf_overlay_surface_gaps,
+                            shown.longIntervalCount, shown.maxMs));
+                    if (separateBoxInput) sb.append(context.getString(R.string.box_slow, shown.over25, shown.over40));
+                }
+            }
+            if (perfListener != null) {
+                perfListener.onPerfUpdate(sb.toString());
+            }
+        }
+    }
+
+    @Override
+    public boolean supportsBoxPicture() {
+        return separateBoxInput && !pyrowave && vulkanRenderer == null &&
+                videoFormat == MoonBridge.VIDEO_FORMAT_H265 && !useAsyncCodec;
     }
 
     @SuppressWarnings("deprecation")
@@ -1937,36 +2321,70 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             return MoonBridge.DR_OK;
         }
 
-        if (lastFrameNumber == 0) {
+        if (decodeUnitData == null || decodeUnitLength < 0 || decodeUnitLength > decodeUnitData.length)
+            return MoonBridge.DR_NEED_IDR;
+        boolean borrowed = decodeUnitType == MoonBridge.BUFFER_TYPE_BOX_PICTURE;
+        if (borrowed && (!supportsBoxPicture() || frameType != MoonBridge.FRAME_TYPE_PFRAME ||
+                partialKind != MoonBridge.PARTIAL_KIND_NONE || missingRanges != null || recordStarts != null)) {
+            return MoonBridge.DR_NEED_IDR;
+        }
+        if (separateBoxInput) {
+            presentationTimeUs = boxRtpClock.extend(presentationTimeUs);
+        }
+        boolean newFrame = frameSequence.advance(frameNumber);
+        if (!windowStarted) {
+            windowStarted = true;
             activeWindowVideoStats.measurementStartTimestamp = SystemClock.uptimeMillis();
-        } else if (frameNumber != lastFrameNumber && frameNumber != lastFrameNumber + 1) {
-            // We can receive the same "frame" multiple times if it's an IDR frame.
-            // In that case, each frame start NALU is submitted independently.
-            activeWindowVideoStats.framesLost += frameNumber - lastFrameNumber - 1;
-            activeWindowVideoStats.totalFrames += frameNumber - lastFrameNumber - 1;
+        }
+        int missing = frameSequence.missing();
+        if (missing > 0) {
+            activeWindowVideoStats.framesLost += missing;
+            activeWindowVideoStats.totalFrames += missing;
             activeWindowVideoStats.frameLossEvents++;
         }
 
         // Reset CSD data for each IDR frame
-        if (lastFrameNumber != frameNumber && frameType == MoonBridge.FRAME_TYPE_IDR) {
+        if (newFrame && frameType == MoonBridge.FRAME_TYPE_IDR) {
             vpsBuffers.clear();
             spsBuffers.clear();
             ppsBuffers.clear();
         }
 
-        if (frameNumber != lastFrameNumber) {
-            recordFrameArrival(System.nanoTime());
+        if (newFrame) {
+            BoxTrace boxTrace = trace();
+            boolean trackArrival = !separateBoxInput || prefs.enablePerfOverlay;
+            long nowNs = trackArrival || boxTrace != null ? System.nanoTime() : 0L;
+            boolean fullOverlay = prefs.enablePerfOverlay && !prefs.enablePerfOverlayLite && vulkanRenderer == null && !pyrowave;
+            long nativeSubmitUs = separateBoxInput && (boxTrace != null || fullOverlay) ? MoonBridge.nativeVideoTimeUs() : -1;
+            if (trackArrival) {
+                recordFrameArrival(nowNs);
+            } else if (lastFrameArrivalNs != 0) {
+                // Never include a period with a hidden HUD in the next 1% low.
+                lastFrameArrivalNs = 0;
+                frameIntervalNext = frameIntervalCount = 0;
+            }
+            if (boxTrace != null) boxTrace.receive(frameNumber, presentationTimeUs,
+                    receiveTimeUs, enqueueTimeUs, nowNs, nativeSubmitUs);
+            if (fullOverlay) {
+                frameArrivalTiming.record(frameNumber, presentationTimeUs, receiveTimeUs, enqueueTimeUs, nowNs / 1000L, nativeSubmitUs);
+            } else {
+                frameArrivalTiming.reset();
+            }
         }
 
-        lastFrameNumber = frameNumber;
 
         // Flip stats windows roughly every second
-        if (SystemClock.uptimeMillis() >= activeWindowVideoStats.measurementStartTimestamp + 1000) {
+        long windowEndMs = SystemClock.uptimeMillis();
+        if (windowEndMs >= activeWindowVideoStats.measurementStartTimestamp + 1000) {
+            FrameArrivalTiming.Gap longestArrivalGap = frameArrivalTiming.takeLongest();
             if (vulkanRenderer != null) {
                 activeWindowVideoStats.totalFramesRendered += vulkanRenderer.takePresentedFrames();
                 if (pyrowave) {
                     addPyrowaveDecodeTime(vulkanRenderer.takeDecodedNs());
                 }
+            } else {
+                activeWindowVideoStats.totalFramesRendered = directFramesReleased.getAndSet(0);
+                activeWindowVideoStats.totalFramesDecoded = decodedCount.getAndSet(0);
             }
 
             if (!pyrowave) {
@@ -1978,7 +2396,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                     activeWindowVideoStats.decoderPeakNs = mediaCodecPeakNs;
                     mediaCodecPeakNs = 0;
                     if (!USE_FRAME_RENDER_TIME) {
-                        activeWindowVideoStats.totalTimeMs += elapsedMs;
+                        activeWindowVideoStats.totalTimeUs += elapsedMs * 1000L;
                     }
                     mediaCodecDecodeSamples = 0;
                 }
@@ -1987,7 +2405,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                 VideoStats lastTwo = new VideoStats();
                 lastTwo.add(lastWindowVideoStats);
                 lastTwo.add(activeWindowVideoStats);
-                VideoStatsFps fps = lastTwo.getFps();
+                VideoStatsFps fps = lastTwo.getFps(windowEndMs);
                 String decoder;
 
                 if ((videoFormat & MoonBridge.VIDEO_FORMAT_MASK_H264) != 0) {
@@ -2015,106 +2433,18 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                     smoothedFpsVariance = (VARIANCE_SMOOTHING_FACTOR * rawFpsVariance) + ((1 - VARIANCE_SMOOTHING_FACTOR) * smoothedFpsVariance);
                 }
 
-                // Network bandwidth in Mbps since the last update (unknown on the first one)
-                int uid = Process.myUid();
-                float realtimeNetData = networkRate.update(TrafficStatsHelper.getPackageRxBytes(uid),
-                        TrafficStatsHelper.getPackageTxBytes(uid), SystemClock.elapsedRealtime());
-
-                float droppedPercent = (float)lastTwo.framesLost / lastTwo.totalFrames * 100;
-
-                if (prefs.enablePerfOverlay && prefs.enablePerfOverlayLite) {
-                    // Artemide's Lite mode: one line of data rate, ping, decode time, dropped frames and FPS
-                    StringBuilder lite = new StringBuilder();
-                    if (realtimeNetData >= 0) {
-                        lite.append(context.getString(R.string.perf_overlay_lite_bandwidth, realtimeNetData)).append(" \u00b7 ");
-                    }
-                    lite.append(StreamNetworkStatus.formatRtt(context, rttInfo, true, decodeTimeMs)).append(" \u00b7 ");
-                    lite.append(context.getString(R.string.perf_overlay_lite_loss, droppedPercent)).append(" \u00b7 ");
-                    lite.append(context.getString(R.string.perf_overlay_lite_fps, fps.totalFps));
-                    float low = onePercentLowFps(frameIntervalsNs, frameIntervalCount);
-                    if (low > 0) {
-                        lite.append(context.getString(R.string.perf_overlay_lite_one_percent_low, low));
-                    }
-                    if (perfListener != null) {
-                        perfListener.onPerfUpdate(lite.toString());
-                    }
-                }
-                else {
-                    // The renderer's fixed details go with the decoder's on the first line, and its
-                    // pacing numbers on the last
-                    VulkanRendererBridge vulkan = vulkanRenderer;
-                    String rendererText = vulkan != null ? vulkan.getRendererText() : null;
-                    String pacingText = vulkan != null ? vulkan.getPacingText() : null;
-
-                    StringBuilder sb = new StringBuilder();
-                    sb.append(context.getString(R.string.perf_overlay_decoder, decoder));
-                    if (rendererText != null && !rendererText.isEmpty()) {
-                        sb.append(" \u00b7 ").append(rendererText);
-                    }
-                    sb.append('\n');
-                    sb.append(context.getString(R.string.perf_overlay_streamdetails, initialWidth + "x" + initialHeight, fps.totalFps)).append('\n');
-                    sb.append(context.getString(R.string.perf_overlay_fps, fps.receivedFps, fps.renderedFps, smoothedFpsVariance));
-                    float low = onePercentLowFps(frameIntervalsNs, frameIntervalCount);
-                    if (low > 0) {
-                        sb.append(context.getString(R.string.perf_overlay_one_percent_low, low));
-                    }
-                    sb.append('\n');
-                    if (pyrowave) {
-                        // Only PyroWave delivers frames with gaps in them
-                        sb.append(context.getString(R.string.perf_overlay_netdrops_partial,
-                                droppedPercent,
-                                (float)lastTwo.framesPartial / lastTwo.totalFrames * 100)).append('\n');
-                    }
-                    else {
-                        sb.append(context.getString(R.string.perf_overlay_netdrops, droppedPercent)).append('\n');
-                    }
-                    sb.append(StreamNetworkStatus.formatRtt(context, rttInfo, false, decodeTimeMs)).append('\n');
-
-                    if (realtimeNetData >= 0) {
-                        sb.append(context.getString(R.string.perf_overlay_bandwidth, realtimeNetData)).append('\n');
-                    }
-
-                    if (lastTwo.framesWithHostProcessingLatency > 0) {
-                        sb.append(context.getString(R.string.perf_overlay_hostprocessinglatency,
-                                (float)lastTwo.minHostProcessingLatency / 10,
-                                (float)lastTwo.maxHostProcessingLatency / 10,
-                                (float)lastTwo.totalHostProcessingLatency / 10 / lastTwo.framesWithHostProcessingLatency)).append('\n');
-                    }
-                    if (vulkanRenderer != null && !pyrowave && lastTwo.decoderSamples == 0) {
-                        sb.append(context.getString(R.string.perf_overlay_codec_wait));
-                    } else if (vulkanRenderer != null && !pyrowave) {
-                        sb.append(context.getString(R.string.perf_overlay_codec_samples, decodeTimeMs,
-                                lastTwo.decoderPeakNs / 1_000_000.0, lastTwo.decoderSamples));
-                    } else {
-                        sb.append(context.getString(R.string.perf_overlay_dectime, decodeTimeMs));
-                    }
-                    if (pacingText != null) {
-                        // The buffer on the pacing line, and the lock state and skipped frames below
-                        // it, like the stream details below the decoder
-                        int split = pacingText.indexOf('\n');
-                        String headline = split >= 0 ? pacingText.substring(0, split) : pacingText;
-                        String details = split >= 0 ? pacingText.substring(split + 1) : "";
-                        if (!headline.isEmpty()) {
-                            sb.append('\n').append(context.getString(R.string.perf_overlay_pacing, headline));
-                            if (!details.isEmpty()) {
-                                sb.append('\n').append(context.getString(R.string.perf_overlay_pacing_details, details));
-                            }
+                if (overlayWorker != null) {
+                    long[] intervals = Arrays.copyOf(frameIntervalsNs, frameIntervalCount);
+                    float variance = smoothedFpsVariance;
+                    overlayWorker.execute(() -> {
+                        if (!stopping && prefs.enablePerfOverlay) {
+                            formatOverlay(lastTwo, fps, decoder, decodeTimeMs, rttInfo, longestArrivalGap,
+                                    intervals, intervals.length, variance, null);
                         }
-                        else if (!details.isEmpty()) {
-                            sb.append('\n').append(context.getString(R.string.perf_overlay_pacing, details));
-                        }
-                    }
-                    else {
-                        PacingStats.Snapshot pacingSnap = pacingStats.snapshot();
-                        if (pacingSnap.sampleCount >= 16) {
-                            sb.append('\n').append(context.getString(R.string.perf_overlay_pacing,
-                                    String.format(Locale.US, "p50/95/99 %.1f/%.1f/%.1f ms",
-                                            pacingSnap.p50Ms, pacingSnap.p95Ms, pacingSnap.p99Ms)));
-                        }
-                    }
-                    if (perfListener != null) {
-                        perfListener.onPerfUpdate(sb.toString());
-                    }
+                    });
+                } else {
+                    formatOverlay(lastTwo, fps, decoder, decodeTimeMs, rttInfo, longestArrivalGap,
+                            frameIntervalsNs, frameIntervalCount, smoothedFpsVariance, vulkanRenderer);
                 }
             }
             else {
@@ -2124,7 +2454,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             globalVideoStats.add(activeWindowVideoStats);
             lastWindowVideoStats.copy(activeWindowVideoStats);
             activeWindowVideoStats.clear();
-            activeWindowVideoStats.measurementStartTimestamp = SystemClock.uptimeMillis();
+            activeWindowVideoStats.measurementStartTimestamp = windowEndMs;
         }
 
         if (pyrowave) {
@@ -2140,15 +2470,22 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             if (decodeUnitType == MoonBridge.BUFFER_TYPE_SPS && (videoFormat & MoonBridge.VIDEO_FORMAT_MASK_H264) != 0) {
                 numSpsIn++;
 
-                ByteBuffer spsBuf = ByteBuffer.wrap(decodeUnitData);
-                int startSeqLen = decodeUnitData[2] == 0x01 ? 3 : 4;
+                int startSeqLen = DecoderInputBufferSizing.spsHeader(decodeUnitData, decodeUnitLength);
+                if (startSeqLen == 0) return MoonBridge.DR_NEED_IDR;
+                ByteBuffer spsBuf = ByteBuffer.wrap(decodeUnitData, 0, decodeUnitLength).slice();
 
                 // Skip to the start of the NALU data
                 spsBuf.position(startSeqLen + 1);
 
                 // The H264Utils.readSPS function safely handles
                 // Annex B NALUs (including NALUs with escape sequences)
-                SeqParameterSet sps = H264Utils.readSPS(spsBuf);
+                SeqParameterSet sps;
+                try {
+                    sps = H264Utils.readSPS(spsBuf);
+                } catch (RuntimeException invalidSps) {
+                    return MoonBridge.DR_NEED_IDR;
+                }
+                if (sps == null) return MoonBridge.DR_NEED_IDR;
 
                 // Some decoders rely on H264 level to decide how many buffers are needed
                 // Since we only need one frame buffered, we'll set the level as low as we can
@@ -2260,7 +2597,12 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
                 // The H264Utils.writeSPS function safely handles
                 // Annex B NALUs (including NALUs with escape sequences)
-                ByteBuffer escapedNalu = H264Utils.writeSPS(sps, decodeUnitLength);
+                ByteBuffer escapedNalu;
+                try {
+                    escapedNalu = H264Utils.writeSPS(sps, decodeUnitLength);
+                } catch (RuntimeException invalidSps) {
+                    return MoonBridge.DR_NEED_IDR;
+                }
 
                 // Construct the patched SPS
                 byte[] naluBuffer = new byte[startSeqLen + 1 + escapedNalu.limit()];
@@ -2308,6 +2650,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                     }
 
                     // Submit all CSD when we receive the first non-CSD blob in an IDR frame
+                    if (!ensureCodecSpace(DecoderInputBufferSizing.combinedBytes(0,
+                            vpsBuffers, spsBuffers, ppsBuffers))) return MoonBridge.DR_NEED_IDR;
                     for (byte[] vpsBuffer : vpsBuffers) {
                         nextInputBuffer.put(vpsBuffer);
                     }
@@ -2355,6 +2699,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
             // If we are using fused IDR frames, submit the CSD with each IDR frame
             if (fusedIdrFrame && !csdSubmittedForThisFrame) {
+                if (!ensureCodecSpace(DecoderInputBufferSizing.combinedBytes(decodeUnitLength,
+                        vpsBuffers, spsBuffers, ppsBuffers))) return MoonBridge.DR_NEED_IDR;
                 for (byte[] vpsBuffer : vpsBuffers) {
                     nextInputBuffer.put(vpsBuffer);
                 }
@@ -2367,7 +2713,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             }
         }
 
-        long timestampUs = presentationTimeUs;
+        long timestampUs = separateBoxInput
+                ? boxRtpClock.forDecoder(presentationTimeUs, lastTimestampUs, frameNumber) : presentationTimeUs;
         if (timestampUs <= lastTimestampUs) {
             // We can't submit multiple buffers with the same timestamp
             // so bump it up by one before queuing
@@ -2377,41 +2724,24 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
         numFramesIn++;
 
-        if (decodeUnitLength > nextInputBuffer.limit() - nextInputBuffer.position()) {
-            int requiredBytes = nextInputBuffer.position() + decodeUnitLength;
-            int currentLimit = Math.max(requestedMaxInputSize, nextInputBuffer.limit());
-            int expandedSize = DecoderInputBufferSizing.expandedInputBufferSize(currentLimit, requiredBytes);
-            if (expandedSize > nextInputBuffer.limit() && codecRecoveryAttempts < CR_MAX_TRIES) {
-                LimeLog.warning("Decode unit length " + decodeUnitLength + " exceeded input buffer " +
-                        nextInputBuffer.limit() + "; restarting decoder with " + expandedSize + " bytes");
-                requestedMaxInputSize = expandedSize;
-                if (configuredFormat != null) {
-                    configuredFormat.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, expandedSize);
-                }
-                nextInputBuffer.clear();
-                if (!codecRecoveryType.compareAndSet(CR_RECOVERY_TYPE_NONE, CR_RECOVERY_TYPE_RESTART)) {
-                    codecRecoveryType.compareAndSet(CR_RECOVERY_TYPE_FLUSH, CR_RECOVERY_TYPE_RESTART);
-                }
-                doCodecRecoveryIfRequired(CR_FLAG_INPUT_THREAD);
-                return MoonBridge.DR_NEED_IDR;
-            }
-            IllegalArgumentException exception = new IllegalArgumentException(
-                    "Decode unit length "+decodeUnitLength+" too large for input buffer "+nextInputBuffer.limit());
-            if (!reportedCrash) {
-                reportedCrash = true;
-                crashListener.notifyCrash(exception);
-            }
-            throw new RendererException(this, exception);
-        }
+        if (!ensureCodecSpace(decodeUnitLength)) return MoonBridge.DR_NEED_IDR;
 
-        // Copy data from our buffer list into the input buffer
-        nextInputBuffer.put(decodeUnitData, 0, decodeUnitLength);
+        // Only write to a buffer we currently own. Never retain a packet chain
+        // across queueInputBuffer, a decoder reset, or a callback return.
+        if (borrowed) {
+            if (!com.limelight.nvstream.jni.CodecPicture.write(nextInputBuffer, decodeUnitData, decodeUnitLength))
+                return MoonBridge.DR_NEED_IDR;
+        } else {
+            nextInputBuffer.put(decodeUnitData, 0, decodeUnitLength);
+        }
 
         VulkanRendererBridge vulkan = vulkanRenderer;
         if (vulkan != null) {
             vulkan.noteFrameReceived(timestampUs, receiveTimeUs, enqueueTimeUs, frameHostProcessingLatency);
         }
 
+        BoxTrace queuedTrace = trace();
+        if (queuedTrace != null) queuedTrace.queue(frameNumber, timestampUs, System.nanoTime());
         if (!queueNextInputBuffer(timestampUs, codecFlags)) {
             return MoonBridge.DR_NEED_IDR;
         }
@@ -2438,7 +2768,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             // Count time from first packet received to enqueue time as receive time
             // We will count DU queue time as part of decoding, because it is directly
             // caused by a slow decoder.
-            activeWindowVideoStats.totalTimeMs += (enqueueTimeUs - receiveTimeUs) / 1000;
+            activeWindowVideoStats.recordAssembly(receiveTimeUs, enqueueTimeUs);
         }
     }
 
@@ -2478,17 +2808,46 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         pyrowaveDecodeNs -= decodeMs * 1_000_000L;
         activeWindowVideoStats.decoderTimeMs += decodeMs;
         if (!USE_FRAME_RENDER_TIME) {
-            activeWindowVideoStats.totalTimeMs += decodeMs;
+            activeWindowVideoStats.totalTimeUs += decodeMs * 1000L;
         }
+    }
+
+    private boolean ensureCodecSpace(long decodeUnitLength) {
+        if (decodeUnitLength > nextInputBuffer.remaining()) {
+            long total = nextInputBuffer.position() + decodeUnitLength;
+            int requiredBytes = (int) Math.min(Integer.MAX_VALUE, total);
+            int currentLimit = Math.max(requestedMaxInputSize, nextInputBuffer.limit());
+            int expandedSize = DecoderInputBufferSizing.expandedInputBufferSize(currentLimit, requiredBytes);
+            if (expandedSize > nextInputBuffer.limit() && codecRecoveryAttempts < CR_MAX_TRIES) {
+                LimeLog.warning("Decode unit length " + decodeUnitLength + " exceeded input buffer " +
+                        nextInputBuffer.limit() + "; restarting decoder with " + expandedSize + " bytes");
+                requestedMaxInputSize = expandedSize;
+                if (configuredFormat != null) {
+                    configuredFormat.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, expandedSize);
+                }
+                nextInputBuffer.clear();
+                if (!codecRecoveryType.compareAndSet(CR_RECOVERY_TYPE_NONE, CR_RECOVERY_TYPE_RESTART)) {
+                    codecRecoveryType.compareAndSet(CR_RECOVERY_TYPE_FLUSH, CR_RECOVERY_TYPE_RESTART);
+                }
+                doCodecRecoveryIfRequired(CR_FLAG_INPUT_THREAD);
+                return false;
+            }
+            IllegalArgumentException exception = new IllegalArgumentException(
+                    "Decode unit length "+decodeUnitLength+" too large for input buffer "+nextInputBuffer.limit());
+            if (!reportedCrash) {
+                reportedCrash = true;
+                crashListener.notifyCrash(exception);
+            }
+            throw new RendererException(this, exception);
+        }
+
+        return true;
     }
 
     private boolean replaySps() {
         if (!fetchNextInputBuffer()) {
             return false;
         }
-
-        // Write the Annex B header
-        nextInputBuffer.put(new byte[]{0x00, 0x00, 0x00, 0x01, 0x67});
 
         // Switch the H264 profile back to high
         savedSps.profileIdc = 100;
@@ -2499,6 +2858,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         // The H264Utils.writeSPS function safely handles
         // Annex B NALUs (including NALUs with escape sequences)
         ByteBuffer escapedNalu = H264Utils.writeSPS(savedSps, 128);
+        if (!ensureCodecSpace(5L + escapedNalu.remaining())) return false;
+        nextInputBuffer.put(new byte[]{0x00, 0x00, 0x00, 0x01, 0x67});
         nextInputBuffer.put(escapedNalu);
 
         // No need for the SPS anymore
@@ -2541,14 +2902,11 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     }
 
     public int getAverageEndToEndLatency() {
-        if (globalVideoStats.totalFramesReceived == 0) {
-            return 0;
-        }
-        return (int)(globalVideoStats.totalTimeMs / globalVideoStats.totalFramesReceived);
+        return globalVideoStats.averageClientMs();
     }
 
     public int getAverageDecoderLatency() {
-        return (int) globalVideoStats.averageDecodeMs(pyrowave);
+        return Math.round(globalVideoStats.averageDecodeMs(pyrowave));
     }
 
     private void markPtsDequeuedWithoutRender(long presentationTimeUs) {
